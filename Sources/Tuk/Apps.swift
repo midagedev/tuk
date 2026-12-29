@@ -1,0 +1,172 @@
+import AppKit
+import TukCore
+
+struct AppEntry {
+    let id: String      // bundle id. 없으면 경로.
+    var url: URL
+    let name: String
+    let terms: [Term]
+    var pid: pid_t?     // 떠 있으면
+    var running: Bool { pid != nil }
+}
+
+/// 설치된 앱 목록과 사용 기록. Spotlight 색인을 쓰지 않고 폴더를 직접 읽는다.
+final class Apps {
+    private(set) var all: [AppEntry] = []
+    var onChange: () -> Void = {}
+    var onQuit: (String) -> Void = { _ in }
+    private var used = UserDefaults.standard.dictionary(forKey: "used") as? [String: Double] ?? [:]
+    private var picked = UserDefaults.standard.dictionary(forKey: "picked") as? [String: String] ?? [:]
+    private var extra: [String: AppEntry] = [:]
+    private let queue = DispatchQueue(label: "apps", qos: .userInitiated)
+
+    // MARK: 사용량
+    private(set) var usage: [pid_t: Usage] = [:]
+    var onUsage: () -> Void = {}
+    private var usageTimer: DispatchSourceTimer?
+
+    /// 추이를 바로 보여 줄 수 있게 창이 닫혀 있어도 잰다. 3초 × 40번 = 최근 2분.
+    func watchUsage(every seconds: Double = 3) {
+        let sampler = UsageSampler()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "usage", qos: .utility))
+        timer.schedule(deadline: .now(), repeating: seconds, leeway: .milliseconds(Int(seconds * 100)))
+        timer.setEventHandler { [weak self] in
+            let usage = sampler.sample()
+            DispatchQueue.main.async { self?.usage = usage; self?.onUsage() }
+        }
+        timer.resume()
+        usageTimer = timer
+    }
+
+    /// 이름에 한글이 없는 앱의 한글 별칭.
+    private static let aliases: [String: String] = [
+        "com.google.Chrome": "크롬", "com.apple.Safari": "사파리", "com.apple.dt.Xcode": "엑스코드",
+        "com.microsoft.teams2": "팀즈", "com.microsoft.Outlook": "아웃룩", "com.microsoft.OneDrive": "원드라이브",
+        "com.bitwarden.desktop": "비트워든", "com.googlecode.iterm2": "아이텀", "com.mitchellh.ghostty": "고스티",
+        "com.anthropic.claudefordesktop": "클로드", "com.apple.finder": "파인더",
+    ]
+
+    func refresh() {
+        queue.async {
+            let found = Self.scan()
+            DispatchQueue.main.async {
+                guard found.map(\.url) != self.all.map(\.url) else { return }
+                self.all = found
+                self.onChange()
+            }
+        }
+    }
+
+    private static func scan() -> [AppEntry] {
+        let fm = FileManager.default
+        let roots = ["/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications",
+                     NSHomeDirectory() + "/Applications"]
+        var urls = [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
+        func walk(_ dir: URL, _ depth: Int) {
+            for u in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [] {
+                if u.pathExtension == "app" { urls.append(u) }
+                else if depth > 0 && u.hasDirectoryPath { walk(u, depth - 1) }
+            }
+        }
+        roots.forEach { walk(URL(fileURLWithPath: $0), 1) }
+
+        var seen = Set<String>()
+        // Safari 처럼 두 경로로 보이는 앱은 하나만.
+        return urls.map(entry).filter { seen.insert($0.id).inserted }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func entry(_ url: URL) -> AppEntry {
+        let bundleID = Bundle(url: url)?.bundleIdentifier
+        var name = FileManager.default.displayName(atPath: url.path)
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        let file = url.deletingPathExtension().lastPathComponent
+        let names = [name, file, bundleID.flatMap { aliases[$0] }].compactMap { $0 }
+        return AppEntry(id: bundleID ?? url.path, url: url, name: name, terms: Set(names).map(Term.init))
+    }
+
+    // MARK: 떠 있는 앱
+
+    /// 앱이 앞으로 나올 때마다 시각을 적어 최근에 쓴 순서를 안다. 권한은 필요 없다.
+    func watchActivations() {
+        // 켜기 전의 순서는 화면에 쌓인 창 순서로 짐작한다.
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let pids = windows.filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t }
+        let now = Date().timeIntervalSince1970
+        var seeded = Set<String>()
+        for pid in pids {
+            guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+                  let id = Self.id(app), seeded.insert(id).inserted else { continue }
+            used[id] = now - Double(seeded.count)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.activationPolicy == .regular, let id = Self.id(app) else { return }
+            self.used[id] = Date().timeIntervalSince1970
+            UserDefaults.standard.set(self.used, forKey: "used")
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.activationPolicy == .regular || app.isTerminated else { return }
+            self?.onQuit(Self.id(app) ?? "")
+        }
+    }
+
+    /// 저장할 것이 있으면 앱이 물어볼 수 있게 정상 종료를 요청한다.
+    func quit(_ app: AppEntry) -> Bool {
+        guard let pid = app.pid, app.id != "com.apple.finder" else { return false }
+        return NSRunningApplication(processIdentifier: pid)?.terminate() ?? false
+    }
+
+    private static func id(_ app: NSRunningApplication) -> String? { app.bundleIdentifier ?? app.bundleURL?.path }
+
+    /// 설치된 앱에 지금 떠 있는 앱을 겹친다. 다른 폴더에서 실행한 앱도 들어간다.
+    private func current() -> [AppEntry] {
+        var out = all
+        var index = Dictionary(uniqueKeysWithValues: all.enumerated().map { ($1.id, $0) })
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            // 이미 끝났는데 macOS 의 목록에만 남은 앱이 있다. 프로세스가 정말 있는지 본다.
+            if kill(app.processIdentifier, 0) != 0 && errno == ESRCH { continue }
+            guard let id = Self.id(app), let url = app.bundleURL else { continue }
+            if let i = index[id] {
+                out[i].pid = app.processIdentifier
+                out[i].url = url
+            } else {
+                var e = extra[id] ?? Self.entry(url)
+                extra[id] = e
+                e.pid = app.processIdentifier
+                index[id] = out.count
+                out.append(e)
+            }
+        }
+        return out
+    }
+
+    func search(_ raw: String) -> [AppEntry] {
+        let q = Query(raw)
+        let front = NSWorkspace.shared.frontmostApplication.flatMap(Self.id)
+        let ranked: [(AppEntry, Rank)] = current().compactMap { app in
+            let match = q.isEmpty ? 0 : app.terms.map { $0.score(q) }.max() ?? 0
+            if !q.isEmpty && match == 0 { return nil }
+            return (app, Rank(match: match, running: app.running, current: app.id == front,
+                              used: used[app.id] ?? 0, picked: !q.isEmpty && picked[q.id] == app.id))
+        }
+        return ranked.sorted { q.isEmpty ? Rank.idle($0.1, $1.1) : Rank.typed($0.1, $1.1) }.map(\.0)
+    }
+
+    func open(_ app: AppEntry, query: String) {
+        let q = Query(query)
+        if !q.isEmpty {
+            picked[q.id] = app.id
+            UserDefaults.standard.set(picked, forKey: "picked")
+        }
+        // 떠 있는 앱이면 앞으로 가져오고, 닫힌 창은 다시 열린다.
+        NSWorkspace.shared.openApplication(at: app.url, configuration: .init()) { _, error in
+            if let error { NSLog("앱 열기 실패: %@", error.localizedDescription) }
+        }
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "originHash" : "f5e0173d2367b72621e9f054bc951b86dffd367a8a9dc9adc5eaab6b5b86ba92",
+  "pins" : [
+    {
+      "identity" : "yeoul",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/midagedev/yeoul",
+      "state" : {
+        "revision" : "4917b747ca4f5cfabf6c223626306b4df4416bef",
+        "version" : "0.3.0"
+      }
+    }
+  ],
+  "version" : 3
+}

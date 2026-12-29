@@ -1,0 +1,64 @@
+import AppKit
+import Yeoul
+
+/// 터미널 하나. 처음 열 때 셸을 시작하고, 창을 닫아도 계속 돈다. tuk 을 끝내면 함께 끝난다.
+@MainActor final class Shell {
+    /// 어두운 화면 둘레의 여백까지 포함한 칸.
+    let box = NSView()
+    private(set) var view: TerminalView?
+    private(set) var title = ""
+    var onTitle: () -> Void = {}
+    var onEnd: () -> Void = {}
+
+    init() {
+        box.wantsLayer = true
+        let c = Theme().background
+        box.layer?.backgroundColor = NSColor(red: CGFloat(c >> 16 & 255) / 255, green: CGFloat(c >> 8 & 255) / 255,
+                                             blue: CGFloat(c & 255) / 255, alpha: 1).cgColor
+        box.isHidden = true
+    }
+
+    func start() {
+        guard view == nil else { return }
+        let v = TerminalView(frame: box.bounds.insetBy(dx: 10, dy: 8), font: Self.font)
+        v.autoresizingMask = [.width, .height]
+        do {
+            let process = try LocalProcess(Self.command())
+            v.connect(process)
+            // 셸이 끝나면(exit, ⌃D) 다음에 열 때 새로 시작한다.
+            process.onExit = { [weak self, weak v] _ in
+                guard let self, let v, self.view === v else { return }
+                v.removeFromSuperview()
+                self.view = nil
+                self.title = ""
+                self.onEnd()
+            }
+        } catch { v.write("셸을 시작하지 못했습니다: \(error)\r\n") }
+        v.onTitleChange = { [weak self] in self?.title = $0; self?.onTitle() }
+        v.onLink = { if let u = URL(string: $0), ["http", "https"].contains(u.scheme) { NSWorkspace.shared.open(u) } }
+        box.clipsToBounds = true
+        v.clipsToBounds = true
+        box.addSubview(v)
+        view = v
+    }
+
+    /// battle·Ghostty 에서 쓰는 글꼴. 없으면 시스템 것.
+    private static var font: NSFont {
+        guard let base = NSFont(name: "IntelOneMono-Regular", size: 13) else { return .monospacedSystemFont(ofSize: 13, weight: .regular) }
+        let korean = NSFontDescriptor(fontAttributes: [.family: "D2Coding"])
+        return NSFont(descriptor: base.fontDescriptor.addingAttributes([.cascadeList: [korean]]), size: 13) ?? base
+    }
+
+    /// 로그인 셸. tuk 을 어디서 켰든 그쪽 환경 변수(다른 세션의 표시, 토큰)가 섞이지 않게 `env -i` 로 시작한다.
+    private static func command() -> [String] {
+        let now = ProcessInfo.processInfo.environment
+        let shell = getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_shell) } ?? "/bin/zsh"
+        var keep = ["HOME": NSHomeDirectory(), "USER": NSUserName(), "LOGNAME": NSUserName(), "SHELL": shell,
+                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm-256color", "COLORTERM": "truecolor",
+                    "LANG": "\(Locale.current.language.languageCode?.identifier == "ko" ? "ko_KR" : "en_US").UTF-8", "TERM_PROGRAM": "tuk"]
+        for name in ["TMPDIR", "SSH_AUTH_SOCK"] { keep[name] = now[name] }
+        // 시험: 사용자의 셸 설정과 기록을 건드리지 않는다.
+        let program = now["TUK_SHELL"] == "plain" ? ["/bin/zsh", "-f"] : [shell, "-l"]
+        return ["/usr/bin/env", "-i"] + keep.map { "\($0)=\($1)" } + program
+    }
+}
