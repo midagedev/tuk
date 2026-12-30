@@ -10,6 +10,12 @@ struct Row {
     var picture: CGImage?, shape = CGSize(width: 4, height: 3)   // 창
 }
 
+/// 다이얼 가운데에 크게 보이는, 지금 고른 것.
+struct Core {
+    enum Face { case none, icon(NSImage), picture(NSImage), color(NSColor), words(String) }
+    var face = Face.none, title = "", note = "", alarm = false
+}
+
 /// 화면에 그리는 모든 것. 왼쪽 위가 원점이고 크기는 늘 `size` 다. 휨과 번짐은 `Beam` 이 나중에 입힌다.
 @MainActor final class Scene {
     static let size = CGSize(width: 1480, height: 780)
@@ -31,6 +37,8 @@ struct Row {
     var query = "", caret = 0, marked = NSRange(location: NSNotFound, length: 0), picked = NSRange(location: 0, length: 0), caretOn = true
     // 다이얼
     var load = Load(), vitals: [Vitals] = [], shares: [(share: Double, mine: Bool)] = [], grow: CGFloat = 1
+    /// 가운데에 보이는 것, 고리 둘이 가리키는 값과 그 이름. 앱을 고르면 그 앱의 것이다.
+    var core = Core(), aim = (cpu: 0.0, memory: 0.0), gauge = "", answer: String?
     var cpu: CGFloat = 0, memory: CGFloat = 0, tabAt: CGFloat = 3.55   // 고리와 탭 표시가 지금 보이는 자리
     // 목록
     var count = 0, focus: CGFloat = 0, row: (Int) -> Row = { _ in Row() }, empty = ""
@@ -158,7 +166,7 @@ struct Row {
         arc(148, s0, s0 + full * cpu, 3.5, Look.hot.cgColor, -58)
         line([P(134, s0 + full * cpu, -58), P(166, s0 + full * cpu, -58)], 3, Look.ink.cgColor)
         arc(131, s0, s0 + full, 4, R(0.25), -58)
-        arc(131, s0, s0 + full * mem, 4, load.pressure >= 4 ? Look.alarm.cgColor : Y(0.95), -58)
+        arc(131, s0, s0 + full * mem, 4, load.pressure >= 4 && mode != .apps ? Look.alarm.cgColor : Y(0.95), -58)
         octagon(112, -84, 1.3, Y(0.7), turn: 0.8 * rest); octagon(118, -84, 1, O(0.3), turn: -0.8 * rest)
         drawCenter()
         // 탭
@@ -179,34 +187,77 @@ struct Row {
         c.saveGState()
         let o = P(0, 0, -84)
         c.concatenate(CGAffineTransform(a: 0.95, b: 0.03, c: 0, d: 1, tx: o.x, ty: o.y))
-        let names: [Mode: String] = [.apps: query.isEmpty ? "켜진 앱과 최근 앱" : modes.contains(.places) ? "앱·세션·탭" : "앱 찾기", .places: "세션·탭", .clips: "복사 기록", .windows: "열린 창", .terminal: "터미널", .setup: "설정"]
-        text(names[mode] ?? "", 0, -52, 12, Y(1), .center)
-        if mode == .terminal || mode == .setup {
-            Look.symbol(mode == .setup ? "gearshape" : "terminal", 40, Look.hot, .regular).map { put($0, CGRect(x: -$0.size.width / 2, y: -$0.size.height / 2 - 4, width: $0.size.width, height: $0.size.height)) }
-        } else if query.isEmpty {
-            text("\(count)", 0, 17, 56, Look.hot.cgColor, .center)
-            text("찾을 말을 치세요", 0, 44, 12, Y(1), .center)
-        } else {
-            drawQuery()
-            text(count > 0 ? "\(Int(focus.rounded()) + 1) / \(count)" : empty, 0, 44, 12.5, Y(1), .center, bold: count > 0)
-        }
-        text("CPU \(percent(load.cpu))   메모리 \(percent(load.memory))", 0, 65, 11, O(1), .center)
+        if !query.isEmpty, mode != .terminal, mode != .setup {
+            if let answer {
+                drawQuery(largest: 22, at: -34)
+                var size: CGFloat = 46
+                let wide = Look.text(answer, Look.font(size), .white).size().width
+                if wide > 172 { size = max(15, size * 172 / wide) }
+                text(answer, 0, 8 + size * 0.3, size, Look.ink.cgColor, .center, room: 180)
+                text("↩ 복사", 0, 52, 12, Y(1), .center)
+            } else {
+                text(count > 0 ? "\(Int(focus.rounded()) + 1) / \(count)" : "찾기", 0, -56, 12, Y(1), .center)
+                drawQuery(largest: 58, at: -8)
+                // 바로 아래에 ↩ 를 누르면 열릴 것.
+                if count == 0 { text(empty, 0, 42, 13, Y(1), .center) }
+                else {
+                    let r = row(min(max(Int(focus.rounded()), 0), count - 1)), wide = min(140, Look.text(r.title, Look.font(14), .white).size().width), x = -(wide + 24) / 2
+                    if let i = r.icon { put(i, CGRect(x: x, y: 27, width: 19, height: 19)) }
+                    text(r.title, x + 24, 42, 14, Look.ink.cgColor, room: 140)
+                }
+            }
+        } else { drawCore() }
+        text(gauge, 0, 66, 11, O(1), .center, room: 160)
         c.restoreGState()
     }
     private func percent(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 100).rounded()) }
 
+    private func drawCore() {
+        // 치기 전에도 여기가 입력하는 자리임이 보이게 한다. 치면 글자가 가운데로 커진다.
+        if mode != .terminal && mode != .setup {
+            let w = Look.text("이름을 치세요", Look.font(13), .white).size().width
+            box(CGRect(x: -w / 2 - 7, y: -78, width: 2, height: 15), Look.ink.cgColor)
+            text("이름을 치세요", 2, -66, 13, Y(1), .center)
+            line([CGPoint(x: -62, y: -58), CGPoint(x: 62, y: -58)], 1, O(0.6))
+        }
+        let spot = CGRect(x: -62, y: -50, width: 124, height: 62)
+        func fit(_ i: NSImage, _ most: CGSize) { let k = min(most.width / max(1, i.size.width), most.height / max(1, i.size.height)), w = i.size.width * k, h = i.size.height * k; put(i, CGRect(x: -w / 2, y: spot.midY - h / 2, width: w, height: h)) }
+        switch core.face {
+        case .none: break
+        case .icon(let i) where i.isTemplate || i.size.height > 40: put(i, CGRect(x: -i.size.width / 2, y: spot.midY - i.size.height / 2, width: i.size.width, height: i.size.height))
+        case .icon(let i): fit(i, CGSize(width: 62, height: 62))
+        case .picture(let i): fit(i, spot.size)
+        case .color(let p):
+            box(CGRect(x: -33, y: spot.minY, width: 66, height: 60), p.cgColor)
+            c.setStrokeColor(Look.hot.cgColor); c.setLineWidth(1.2); c.stroke(CGRect(x: -33, y: spot.minY, width: 66, height: 60))
+        case .words(let s):
+            let style = NSMutableParagraphStyle()
+            (style.alignment, style.lineSpacing) = (.center, 1)
+            NSAttributedString(string: s, attributes: [.font: Look.font(s.count < 16 ? 21 : 14.5), .foregroundColor: Look.hot, .paragraphStyle: style])
+                .draw(with: CGRect(x: -80, y: -48, width: 160, height: core.title.isEmpty ? 84 : 60), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        if core.alarm, caretOn {
+            let corners = (0..<8).map { i -> CGPoint in let a = CGFloat(i) * .pi / 4 + .pi / 8; return CGPoint(x: 104 * cos(a), y: 104 * sin(a)) }
+            line(corners, 3, Look.alarm.cgColor, close: true)
+        }
+        text(core.title, 0, 33, 15.5, Look.ink.cgColor, .center, room: 172)
+        text(core.note, 0, 50, 11.5, core.alarm ? Look.alarm.cgColor : Y(1), .center, room: 172)
+    }
+
     /// 입력 칸은 보이지 않게 따로 있고(한글 조합을 맡는다), 글자와 커서는 여기서 그린다.
-    private func drawQuery() {
+    private func drawQuery(largest: CGFloat, at middle: CGFloat) {
         let room: CGFloat = 176, s = query as NSString
-        var size: CGFloat = 58
+        var size = largest
         var l = CTLineCreateWithAttributedString(Look.text(query, Look.font(size), Look.hot))
         let wide = CTLineGetTypographicBounds(l, nil, nil, nil)
-        if wide > room { size = max(18, size * room / wide); l = CTLineCreateWithAttributedString(Look.text(query, Look.font(size), Look.hot)) }
+        if wide > room { size = max(min(18, largest), size * room / wide); l = CTLineCreateWithAttributedString(Look.text(query, Look.font(size), Look.hot)) }
         let w = CTLineGetTypographicBounds(l, nil, nil, nil), base = size * 0.3
         let at = { (i: Int) in CGFloat(CTLineGetOffsetForStringIndex(l, min(max(i, 0), s.length), nil)) }
         // 아주 길면 커서가 있는 쪽을 보인다.
         let x = w <= room ? -w / 2 : min(-room / 2, max(room / 2 - w, -at(caret)))
         c.saveGState()
+        defer { c.restoreGState() }
+        c.translateBy(x: 0, y: middle)
         c.clip(to: CGRect(x: -room / 2 - 6, y: -48, width: room + 12, height: 74))
         if picked.length > 0 { box(CGRect(x: x + at(picked.location), y: base - size * 0.85, width: at(picked.upperBound) - at(picked.location), height: size * 1.1), O(0.55)) }
         c.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
@@ -214,7 +265,6 @@ struct Row {
         CTLineDraw(l, c)
         if marked.location != NSNotFound, marked.length > 0 { box(CGRect(x: x + at(marked.location), y: base + size * 0.16, width: at(marked.upperBound) - at(marked.location), height: 2), Y(1)) }
         if caretOn, picked.length == 0 { box(CGRect(x: x + at(caret) + 1.5, y: base - size * 0.72, width: max(2, size * 0.055), height: size * 0.82), Look.ink.cgColor) }
-        c.restoreGState()
     }
 
     // MARK: 다이얼을 따라 도는 목록
@@ -234,7 +284,7 @@ struct Row {
         else {
             let near = Int(focus.rounded())
             for i in (max(0, near - 7)..<min(count, near + 10)).sorted(by: { abs(CGFloat($0) - focus) > abs(CGFloat($1) - focus) }) where abs(slot(i)) < 5.9 { drawRow(i) }
-            if mode == .clips || mode == .setup { drawPaper() }
+            if mode == .clips && !preview.isEmpty || picture != nil || mode == .setup { drawPaper() }
         }
         if let notice { drawNotice(notice.symbol, notice.text, notice.urgent) }
         var x: CGFloat = 700

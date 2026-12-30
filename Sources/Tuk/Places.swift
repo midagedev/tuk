@@ -10,7 +10,8 @@ struct Place {
     let state: String      // 오른쪽
     let urgent: Bool
     let terms: [Term]
-    var symbol = "", help = ""   // 설정 화면의 줄
+    var symbol = "", help = ""   // 설정 화면의 줄과 명령
+    var stays = false            // 하고 나서도 창이 남는다
     let open: () -> Void
 
     func matches(_ q: Query, _ raw: String) -> Bool {

@@ -27,6 +27,14 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(score("", "Safari"), 0)
     }
 
+    func testSlips() {
+        for (typed, name) in [("chorme", "Google Chrome"), ("safrai", "Safari"), ("slakc", "Slack"), ("terminla", "Terminal"), ("notoin", "Notion"), ("calander", "Calendar"), ("크로므", "크롬"), ("카카어톡", "카카오톡"), ("초개ㅡㄷ", "Google Chrome")] {
+            XCTAssertGreaterThanOrEqual(score(typed, name), 300, typed)
+        }
+        XCTAssertEqual(score("mail", "Maps"), 0); XCTAssertEqual(score("note", "Nova"), 0); XCTAssertEqual(score("xcode", "Clock"), 0)
+        XCTAssertGreaterThan(score("safari", "Safari"), score("safrai", "Safari"))
+    }
+
     func testRank() {
         func r(_ match: Int, running: Bool = false, current: Bool = false, used: Double = 0, picked: Bool = false) -> Rank {
             Rank(match: match, running: running, current: current, used: used, picked: picked)

@@ -11,6 +11,17 @@ import Yeoul
     private(set) var view: TerminalView?
     private var copy: NSBitmapImageRep?
     private(set) var title = ""
+    private var pid: pid_t = 0
+    /// 지금 폴더와 앞에서 도는 명령. 도는 것이 없으면 nil.
+    var state: (folder: String, command: String?) {
+        guard view != nil, pid > 0 else { return ("", nil) }
+        var paths = proc_vnodepathinfo(), info = proc_bsdinfo()
+        let a = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &paths, Int32(MemoryLayout<proc_vnodepathinfo>.size))
+        let folder = a <= 0 ? "" : withUnsafeBytes(of: &paths.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0, info.e_tpgid > 0, info.e_tpgid != info.pbi_pgid else { return (folder, nil) }
+        var name = [CChar](repeating: 0, count: 256)
+        return (folder, proc_name(pid_t(info.e_tpgid), &name, 256) > 0 ? String(cString: name) : nil)
+    }
     var onTitle: () -> Void = {}
     var onEnd: () -> Void = {}
 
@@ -40,6 +51,7 @@ import Yeoul
         do {
             let process = try LocalProcess(Self.command())
             v.connect(process)
+            pid = process.pid
             process.onOutput = { [weak self, weak v] in v?.write($0); self?.onStir() }
             // 셸이 끝나면(exit, ⌃D) 다음에 열 때 새로 시작한다.
             process.onExit = { [weak self, weak v] _ in
@@ -47,6 +59,7 @@ import Yeoul
                 v.removeFromSuperview()
                 self.view = nil
                 self.title = ""
+                self.pid = 0
                 self.onEnd()
             }
         } catch { v.write("셸을 시작하지 못했습니다: \(error)\r\n") }
@@ -75,6 +88,8 @@ import Yeoul
         for name in ["TMPDIR", "SSH_AUTH_SOCK"] { keep[name] = now[name] }
         // 시험: 사용자의 셸 설정과 기록을 건드리지 않는다.
         let program = now["TUK_SHELL"] == "plain" ? ["/bin/zsh", "-f"] : [shell, "-l"]
-        return ["/usr/bin/env", "-i"] + keep.map { "\($0)=\($1)" } + program
+        // 이 macOS 에서는 yeoul 이 넘겨준 터미널이 셸의 제어 터미널이 되지 않아 ⌃C 가 듣지 않는다. 세션의 첫 프로세스가 스스로 다시 열면 된다.
+        let own = "t=$(/usr/bin/tty) && exec 0<>\"$t\" 1>&0 2>&0; exec \"$@\""
+        return ["/bin/sh", "-c", own, "sh", "/usr/bin/env", "-i"] + keep.map { "\($0)=\($1)" } + program
     }
 }

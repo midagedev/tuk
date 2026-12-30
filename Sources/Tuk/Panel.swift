@@ -49,8 +49,13 @@ final class Panel: NSPanel {
     private let field = NSTextField()         // 보이지 않는다. 입력과 한글 조합만 맡고, 글자는 장면이 그린다
     private let shell = Shell()
     private var selected = 0, picked = 0.0, later: DispatchWorkItem?
+    private let commands = Commands()
+    /// ⌘K 로 펼친, 고른 것에 할 수 있는 동작. 닫으면 앞의 자리와 찾던 말로 돌아간다.
+    private var acting: (rows: [Place], from: Mode, query: String, row: Int, title: String)?
+    private var answer: Answer?, busy: String?   // 셈한 답, 터미널에서 돌던 명령
     private var told = false   // 창 미리보기 안내는 한 번만
     private var reaction: (String, Date)?
+    private var looking = false, testing = ProcessInfo.processInfo.environment["TUK_SHOT"] != nil
     private var pretended: [NSWindow] = []
     private var made: [Int: Row] = [:]        // 보인 줄만 만든다
     private let icons = NSCache<NSString, NSImage>()
@@ -81,6 +86,19 @@ final class Panel: NSPanel {
             guard let self, self.mode == .windows, let i = self.paneRows.firstIndex(where: { $0.id == id }) else { return }
             self.made[i] = nil
             self.hud.touch(dial: false)
+        }
+        commands.clipboard = clipboard
+        commands.say = { [weak self] in self?.react($0) }
+        commands.onShow = { [weak self] m in
+            guard let self else { return }
+            // 동작 목록에서 "창 보기" 를 고르면 그 앱의 창만 보인다.
+            self.show(m, query: m == .windows ? self.acting?.title ?? "" : "")
+        }
+        commands.onShell = { [weak self] line in
+            guard let self else { return }
+            self.show(.terminal)
+            // 새로 켠 셸이 준비될 틈을 준다. 받은 글은 셸이 줄 단위로 읽는다.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.type(line + "\n") }
         }
         setup.onLeave = { [weak self] in self?.hide() }
         setup.onMode = { [weak self] in self?.toggle($0) }
@@ -154,7 +172,14 @@ final class Panel: NSPanel {
             return self.hud.inTube(p)
         }
         panel.onAny = { [weak self] in if let self, self.mode == .terminal { self.hud.stir() } }
-        shell.onStir = { [weak self] in self?.hud.stir() }
+        shell.onStir = { [weak self] in
+            guard let self else { return }
+            self.hud.stir()
+            // 명령이 시작하거나 끝날 때는 늘 무엇이 찍힌다. 멎은 뒤에 한 번만 살핀다.
+            guard self.mode == .terminal, self.panel.isVisible || self.testing, !self.looking else { return }
+            self.looking = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in guard let self else { return }; self.looking = false; if self.mode == .terminal { self.updateDial(list: false) } }
+        }
         hud.paint = { [weak self] in self?.shell.paint($0, $1) }
     }
 
@@ -171,6 +196,7 @@ final class Panel: NSPanel {
         let opening = !panel.isVisible, m = m == .places && !places.hasBattle || m == .windows && !Windows.isOn ? .apps : m
         hud.scene.modes = Mode.allCases.filter { $0 != .setup && ($0 != .places || places.hasBattle) && ($0 != .windows || Windows.isOn) }
         if opening { reaction = nil }
+        acting = nil
         field.stringValue = query
         if m == .windows { windows.refresh(apps: apps.all) }
         setMode(m)
@@ -194,6 +220,7 @@ final class Panel: NSPanel {
     /// 입력과 초점은 바로 돌려준다. 꺼지는 그림만 0.2초 남는다.
     func hide(launch: Bool = false) {
         setup.cancel()
+        acting = nil
         hud.leave(launch: launch)
         panel.orderOut(nil)
         night.lift()
@@ -240,6 +267,7 @@ final class Panel: NSPanel {
         hud.stage.orderFrontRegardless()
         panel.orderFrontRegardless()
         if let row = ProcessInfo.processInfo.environment["TUK_ROW"].flatMap(Int.init) { select(row) }
+        if ProcessInfo.processInfo.environment["TUK_ACT"] != nil { showActions() }
         func save(_ path: String) throws {
             var ids: [UnsafeRawPointer?] = [panel, hud.stage, night, behind].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
             let list = CFArrayCreate(nil, &ids, ids.count, nil)!
@@ -387,11 +415,74 @@ final class Panel: NSPanel {
         hud.touch(list: false)
     }
 
+    /// 고른 것을 가운데에 크게 보인다. 앱이면 안쪽 두 고리도 그 앱의 것이 된다: 코어 하나와 전체 메모리에 대한 몫.
+    private func updateCore() {
+        let s = hud.scene, all = apps.vitals.last?.memory ?? 0
+        var core = Core()
+        s.aim = (s.load.cpu, s.load.memory)
+        s.gauge = "전체 CPU \(Int((min(max(s.load.cpu, 0), 1) * 100).rounded()))   메모리 \(Int((min(max(s.load.memory, 0), 1) * 100).rounded()))"
+        s.answer = mode == .apps && answer != nil ? answer?.shown : nil
+        if mode == .terminal {
+            let now = shell.state, home = NSHomeDirectory()
+            core.face = Look.symbol("terminal", 36, Look.hot, .regular).map(Core.Face.icon) ?? .none
+            core.title = now.folder.isEmpty ? "터미널" : now.folder == home ? "~" : (now.folder as NSString).lastPathComponent
+            core.note = now.command.map { "\($0) 도는 중" } ?? "명령을 기다림"
+            // 돌던 명령이 끝나면 물결이 한 번 번진다.
+            if busy != nil, now.command == nil { hud.ping() }
+            busy = now.command
+        } else if let p = place(selected) {
+            core.title = p.title.replacingOccurrences(of: "\n", with: " ")
+            core.note = acting != nil || p.state.isEmpty ? p.note : p.state
+            if p.app.isEmpty { core.face = Look.symbol(p.symbol, 38, Look.hot, .regular).map(Core.Face.icon) ?? .none }
+            else {
+                core.face = Places.appURL(p.app).map { .icon(icon($0.path)) } ?? .none
+                core.alarm = p.urgent
+                if p.app != Places.battle { core.note = p.note }
+            }
+        } else if let app = selectedApp {
+            core.face = .icon(icon(app.url.path))
+            core.title = app.name
+            if let u = usage(app) {
+                core.note = "떠 있음"
+                s.aim = ((u.cpu.last ?? 0) / 100, all > 0 ? (u.memory.last ?? 0) / all : 0)
+                s.gauge = "CPU \(u.cpuText)   \(u.memoryText)"
+            } else if !app.running {
+                core.note = "꺼져 있음"
+                s.aim = (0, 0)
+                s.gauge = "↩ 켜기"
+            } else { core.note = "떠 있음" }
+        } else if mode == .windows, paneRows.indices.contains(selected) {
+            let p = paneRows[selected]
+            core.face = p.url.map { .icon(icon($0.path)) } ?? .none
+            (core.title, core.note) = (p.title.isEmpty ? p.app : p.title, p.title.isEmpty ? "" : p.app)
+        } else if mode == .clips, clipRows.indices.contains(selected) {
+            let clip = clipRows[selected], r = row(selected)
+            core.note = r.note
+            switch clip.kind {
+            case .image:
+                core.face = (s.picture ?? Look.symbol("photo", 38, Look.hot, .regular)).map(Core.Face.picture) ?? .none
+                core.title = clip.preview
+            case .files:
+                let path = clip.preview.split(separator: "\n").first.map(String.init) ?? ""
+                core.face = .icon(icon(path))
+                core.title = r.title
+            case .text:
+                switch Glance(clip.preview) {
+                case .color(let v): core.face = .color(Look.rgb(v)); core.title = r.title
+                case .link(let host): core.face = Look.symbol("link", 34, Look.hot, .regular).map(Core.Face.icon) ?? .none; core.title = host
+                case .words: core.face = .words(String(r.title.prefix(80)))
+                }
+            }
+        } else { core.title = s.empty }
+        s.core = core
+    }
+
     /// 떠 있는 앱들이 메모리를 나눠 쓰는 몫을 큰 것부터 여덟까지.
     private func updateDial(list: Bool = true) {
         let s = hud.scene, mine = selectedApp?.pid
         s.load = apps.load
         s.vitals = apps.vitals
+        updateCore()
         let all = apps.usage.map { (pid: $0.key, bytes: $0.value.memory.last ?? 0) }.sorted { $0.bytes > $1.bytes }, sum = max(1, all.reduce(0) { $0 + $1.bytes })
         s.shares = all.prefix(8).map { ($0.bytes / sum, $0.pid == mine) }
         hud.touch(list: list, side: !list)
@@ -427,14 +518,31 @@ final class Panel: NSPanel {
         let row = selected
         let id = clipRows.indices.contains(row) ? clipRows[row].id : nil
         let app = appRows.indices.contains(row) ? appRows[row] : nil
+        if let a = acting {
+            let q = Query(query)
+            (appRows, clipRows, paneRows, answer) = ([], [], [], nil)
+            placeRows = q.isEmpty ? a.rows : a.rows.filter { $0.terms.contains { $0.score(q) > 0 } }
+            made = [:]
+            hud.scene.count = count
+            hud.scene.empty = "그런 동작 없음"
+            select(keepSelection ? row : 0, animated: false)
+            updateQuery()
+            return updateFooter()
+        }
         let place = place(row), pane = paneRows.indices.contains(row) ? paneRows[row].id : nil
         switch mode {
         case .windows:
             (appRows, placeRows) = ([], [])
             paneRows = windows.search(query)
         case .apps:
-            appRows = apps.search(query)
-            placeRows = query.isEmpty ? [] : findPlaces()
+            let raw = query.trimmingCharacters(in: .whitespaces), only = raw.hasPrefix(">")
+            answer = only ? nil : Answer.of(query)
+            appRows = answer == nil && !only ? apps.search(query) : []
+            placeRows = query.isEmpty ? [] : answer.map { a in
+                [Place(id: "answer", app: "", title: a.shown, note: a.note, state: "복사", urgent: false, terms: [], symbol: "equal", open: { [weak self] in self?.clipboard.put(a.copied) })]
+            } ?? (only ? commands.search(String(raw.dropFirst()), loose: true) : findPlaces() + commands.search(raw, loose: false))
+            // 맞는 앱이나 자리가 있어도 끝에는 늘 웹과 터미널이 있다. 여러 개 맞으면 두지 않는다.
+            if !query.isEmpty, answer == nil, !only, appRows.count + placeRows.count < 4 { placeRows += commands.fallback(raw) }
         case .setup:
             appRows = []
             placeRows = setup.rows()
@@ -461,15 +569,16 @@ final class Panel: NSPanel {
         }
         select(next, animated: keepSelection)
         updateQuery()
+        if count == 0 { updateDial() }
         updateFooter()
         updateNotice()
     }
 
-    private var count: Int { mode == .clips ? clipRows.count : mode == .windows ? paneRows.count : appRows.count + placeRows.count }
+    private var count: Int { acting != nil ? placeRows.count : mode == .clips ? clipRows.count : mode == .windows ? paneRows.count : appRows.count + placeRows.count }
 
     private func place(_ row: Int) -> Place? {
         let i = row - appRows.count
-        return mode != .clips && placeRows.indices.contains(i) ? placeRows[i] : nil
+        return (mode != .clips || acting != nil) && placeRows.indices.contains(i) ? placeRows[i] : nil
     }
 
     private func findPlaces() -> [Place] {
@@ -487,7 +596,7 @@ final class Panel: NSPanel {
         picked = now
         later?.cancel()
         if fast {
-            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, self.panel.isVisible { self.showPreview(); self.hud.touch(dial: false) } } }
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, self.panel.isVisible { self.showPreview(); self.updateDial() } } }
             later = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
         } else { showPreview() }
@@ -507,14 +616,15 @@ final class Panel: NSPanel {
 
     private func updateFooter() {
         let after = Scene.names[next(1)]!
+        if acting != nil { return hud.scene.hints = [("↩", "하기"), ("⌘1–9", "번호로"), ("esc", "돌아가기")] }
         switch mode {
         case .setup: hud.scene.hints = [("↩", "고르기"), ("⇥", after), ("esc", "닫기")]
         case .terminal: hud.scene.hints = ([("⌃⇥", "다른 탭"), ("⌘W", "창 닫기(셸은 유지)"), ("exit", "셸 끝내기")])
         case .windows: hud.scene.hints = [("↩", "이 창으로"), ("← →", "고르기"), ("⌘1–9", "번호로 가기"), ("⇥", after)]
-        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환")] + (Windows.isOn ? [("→", "창 보기")] : []) + [("⌘Q", "종료"), ("⇥", after), ("⌘T", "터미널"), ("⌘,", "설정")])
+        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환"), ("⌘K", "동작")] + (Windows.isOn ? [("→", "창 보기")] : []) + [("⌘Q", "종료"), ("⇥", after), ("⌘T", "터미널"), ("⌘,", "설정")])
         case .places: hud.scene.hints = ([("↩", "바로 가기"), ("⌘1–9", "번호로 가기"), ("⇥", after)])
-        case .clips where Clipboard.canPaste: hud.scene.hints = ([("↩", "붙여넣기"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", after)])
-        case .clips: hud.scene.hints = ([("↩", "복사"), ("⌘⌫", "삭제"), ("⌘,", "설정"), ("⇥", after)])
+        case .clips where Clipboard.canPaste: hud.scene.hints = ([("↩", "붙여넣기"), ("⌘K", "동작"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", after)])
+        case .clips: hud.scene.hints = ([("↩", "복사"), ("⌘K", "동작"), ("⌘⌫", "삭제"), ("⌘,", "설정"), ("⇥", after)])
         }
     }
 
@@ -524,7 +634,7 @@ final class Panel: NSPanel {
         s.preview = ""
         s.picture = nil
         if mode == .setup { s.preview = place(selected)?.help ?? "" }
-        guard mode == .clips, clipRows.indices.contains(selected) else { return }
+        guard acting == nil, mode == .clips, clipRows.indices.contains(selected) else { return }
         let clip = clipRows[selected], content = try? clipboard.store.content(clip.id)
         if clip.kind == .image { s.picture = content?.data.flatMap(NSImage.init(data:)) } else { s.preview = content?.text ?? "" }
     }
@@ -613,7 +723,8 @@ final class Panel: NSPanel {
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): run(selected, pasting: false)
         case #selector(NSResponder.insertBacktab(_:)): show(next(-1))
         case #selector(NSResponder.insertTab(_:)): show(next(1))
-        case #selector(NSResponder.cancelOperation(_:)): hide()
+        case #selector(NSResponder.cancelOperation(_:)): if acting != nil { leaveActions() } else { hide() }
+        case #selector(NSResponder.deleteBackward(_:)) where acting != nil && query.isEmpty: leaveActions()
         default: return false
         }
         return true
@@ -651,10 +762,11 @@ final class Panel: NSPanel {
         case 8: editor?.copy(nil)
         case 9: editor?.paste(nil)
         case 13: hide()                                   // ⌘W
+        case 40: if acting != nil { leaveActions() } else { showActions() }   // ⌘K
         case 17: show(.terminal)                          // ⌘T
-        case 12 where mode == .apps: quitSelected()       // ⌘Q
+        case 12 where mode == .apps: if acting != nil { leaveActions() }; quitSelected()       // ⌘Q
         case 43: show(.setup)                             // ⌘,
-        case 51 where mode == .clips: deleteSelected()    // ⌘⌫
+        case 51 where mode == .clips && acting == nil: deleteSelected()    // ⌘⌫
         default: return false
         }
         return true
@@ -662,6 +774,41 @@ final class Panel: NSPanel {
 
     private var selectedApp: AppEntry? {
         appRows.indices.contains(selected) ? appRows[selected] : nil
+    }
+
+    /// 고른 것에 할 수 있는 동작을 펼친다.
+    private func showActions() {
+        let row = selected, from = mode, before = query
+        var rows: [Place] = [], title = ""
+        if mode == .apps, let app = selectedApp {
+            title = app.name
+            rows = commands.actions(app: app, windows: Windows.isOn, quit: { [weak self] in self?.leaveActions(); self?.quitSelected() }, open: { [weak self] in self?.apps.open(app, query: before) })
+        } else if mode == .clips, clipRows.indices.contains(row) {
+            let clip = clipRows[row], full = (try? clipboard.store.content(clip.id))?.text ?? clip.preview
+            title = Self.title(clip)
+            rows = commands.actions(clip: clip, text: full, paste: Clipboard.canPaste, copy: { [weak self] in self?.use(clip, pasting: $0) }, delete: { [weak self] in self?.leaveActions(); self?.deleteSelected() })
+        } else { return react("이 줄에는 고를 동작이 없습니다") }
+        acting = (rows, from, before, row, title)
+        field.stringValue = ""
+        field.currentEditor()?.string = ""
+        hud.jolt()
+        reload()
+    }
+    private func leaveActions() {
+        guard let a = acting else { return }
+        acting = nil
+        field.stringValue = a.query
+        field.currentEditor()?.string = a.query
+        field.currentEditor()?.selectedRange = NSRange(location: (a.query as NSString).length, length: 0)
+        hud.jolt()
+        reload()
+        select(a.row, animated: false)
+    }
+    /// 기록을 올리고, 붙여넣기면 원래 앱의 입력 칸으로 돌아간 다음에 붙인다. 창은 이미 닫혔거나 여기서 닫는다.
+    private func use(_ clip: Clip, pasting: Bool) {
+        guard clipboard.copy(clip) else { NSSound.beep(); return }
+        if panel.isVisible { hide(launch: true) }
+        if pasting && Clipboard.canPaste { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Clipboard.paste() } }
     }
 
     private func quitSelected() {
@@ -680,7 +827,13 @@ final class Panel: NSPanel {
     }
 
     private func run(_ row: Int, pasting: Bool = true) {
-        if mode == .setup {
+        if let p = place(row), p.stays {
+            p.open()
+        } else if acting != nil {
+            guard let p = place(row) else { return }
+            hide(launch: true)
+            p.open()
+        } else if mode == .setup {
             if row != selected { select(row) }
             place(row)?.open()
         } else if mode == .windows {
@@ -698,10 +851,7 @@ final class Panel: NSPanel {
             apps.open(app, query: q)
         } else {
             guard clipRows.indices.contains(row) else { return }
-            guard clipboard.copy(clipRows[row]) else { NSSound.beep(); return }
-            hide(launch: true)
-            // 창이 닫히고 원래 앱의 입력 칸으로 돌아간 다음에 붙여넣는다.
-            if pasting && Clipboard.canPaste { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Clipboard.paste() } }
+            use(clipRows[row], pasting: pasting)
         }
     }
 }

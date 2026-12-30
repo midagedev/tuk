@@ -10,6 +10,7 @@
 | `Beam.swift` | 셰이더: 번짐, 휨, 색수차, 주사선, 찢긴 줄, 여닫는 장면 |
 | `Shell.swift` | 터미널. 환경 변수는 물려받지 않는다 |
 | `Touch.swift` | 트랙패드 울림. 공개되지 않은 MultitouchSupport 를 쓰고, 없으면 AppKit 으로 돌아간다 |
+| `Commands.swift` | 팔레트의 명령, ⌘K 의 동작, 맞는 것이 없을 때의 웹과 터미널 |
 | `Windows.swift` | 창 탭. 켠 사람에게만 있다. 목록은 열 때 한 번, 그림은 보이는 것만 한 장씩 뜨고 닫으면 버린다 |
 | `Setup.swift` | 단축키와 처음 켰을 때의 안내(⌘,) |
 | `Apps.swift`, `Places.swift`, `Clipboard.swift` | 앱과 사용량, battle 세션과 ego 탭, 클립보드 |

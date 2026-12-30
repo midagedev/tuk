@@ -38,8 +38,8 @@ import TukCore
                 self.controller.show(["setup": .setup, "clips": .clips, "places": .places, "terminal": .terminal, "windows": .windows][env["TUK_MODE"] ?? ""] ?? .apps, query: query, onScreen: false)
                 if let text = env["TUK_TYPE"] {
                     RunLoop.main.run(until: Date().addingTimeInterval(env["TUK_SHELL"] == nil ? 5 : 0.5))
-                    self.controller.type(text)
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.7))
+                    // | 로 나누면 사이를 두고 친다. ⌃C 처럼 도는 중에 눌러야 하는 것을 볼 때 쓴다.
+                    for part in text.components(separatedBy: "|") { self.controller.type(part); RunLoop.main.run(until: Date().addingTimeInterval(0.7)) }
                 }
                 if let words = env["TUK_SAY"] { self.controller.react(words) }
                 let start = Date()

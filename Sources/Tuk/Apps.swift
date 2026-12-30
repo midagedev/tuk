@@ -86,10 +86,20 @@ final class Apps {
 
     /// 이름에 한글이 없는 앱의 한글 별칭.
     private static let aliases: [String: String] = [
-        "com.google.Chrome": "크롬", "com.apple.Safari": "사파리", "com.apple.dt.Xcode": "엑스코드",
-        "com.microsoft.teams2": "팀즈", "com.microsoft.Outlook": "아웃룩", "com.microsoft.OneDrive": "원드라이브",
-        "com.bitwarden.desktop": "비트워든", "com.googlecode.iterm2": "아이텀", "com.mitchellh.ghostty": "고스티",
-        "com.anthropic.claudefordesktop": "클로드", "com.apple.finder": "파인더",
+        "com.google.Chrome": "크롬", "com.apple.Safari": "사파리", "com.apple.dt.Xcode": "엑스코드", "com.apple.finder": "파인더",
+        "com.microsoft.teams2": "팀즈", "com.microsoft.Outlook": "아웃룩", "com.microsoft.OneDrive": "원드라이브", "com.microsoft.Word": "워드",
+        "com.microsoft.Excel": "엑셀", "com.microsoft.Powerpoint": "파워포인트", "com.microsoft.onenote.mac": "원노트", "com.microsoft.edgemac": "엣지",
+        "com.microsoft.VSCode": "브이에스코드", "com.todesktop.230313mzl4w4u92": "커서", "com.bitwarden.desktop": "비트워든", "com.1password.1password": "원패스워드",
+        "com.googlecode.iterm2": "아이텀", "com.mitchellh.ghostty": "고스티", "dev.warp.Warp-Stable": "워프", "com.github.wez.wezterm": "웨즈텀",
+        "com.anthropic.claudefordesktop": "클로드", "com.openai.chat": "챗지피티", "com.tinyspeck.slackmacgap": "슬랙", "notion.id": "노션", "md.obsidian": "옵시디언",
+        "com.linear": "리니어", "com.figma.Desktop": "피그마", "com.bohemiancoding.sketch3": "스케치", "com.hnc.Discord": "디스코드", "us.zoom.xos": "줌",
+        "com.spotify.client": "스포티파이", "ru.keepcoder.Telegram": "텔레그램", "net.whatsapp.WhatsApp": "왓츠앱", "jp.naver.line.mac": "라인",
+        "org.mozilla.firefox": "파이어폭스", "company.thebrowser.Browser": "아크", "com.brave.Browser": "브레이브", "com.naver.Whale": "웨일",
+        "com.docker.docker": "도커", "com.postmanlabs.mac": "포스트맨", "com.github.GitHubClient": "깃허브", "com.jetbrains.intellij": "인텔리제이", "com.jetbrains.intellij.ce": "인텔리제이",
+        "com.jetbrains.WebStorm": "웹스톰", "com.jetbrains.pycharm": "파이참", "com.jetbrains.datagrip": "데이터그립", "com.google.android.studio": "안드로이드 스튜디오",
+        "com.adobe.Photoshop": "포토샵", "com.adobe.illustrator": "일러스트레이터", "com.adobe.PremierePro": "프리미어", "org.blenderfoundation.blender": "블렌더",
+        "com.unity3d.unityhub": "유니티", "org.videolan.vlc": "브이엘씨", "com.colliderli.iina": "이나", "com.valvesoftware.steam": "스팀", "dev.midagedev.battle": "배틀",
+        "com.citrolabs.ego.lite": "이고", "io.tailscale.ipn.macsys": "테일스케일",
     ]
 
     func refresh() {

@@ -73,6 +73,12 @@ final class Clipboard {
         return ok
     }
 
+    /// 셈한 답처럼 새로 만든 글. 다음 확인 때 기록에도 남는다.
+    func put(_ text: String) {
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+
     // MARK: 붙여넣기
 
     static var canPaste: Bool { CGPreflightPostEventAccess() || AXIsProcessTrusted() }

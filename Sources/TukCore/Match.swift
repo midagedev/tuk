@@ -84,8 +84,30 @@ public struct Term {
         if k.count >= 2 && wordInitials.hasPrefix(k) { return 750 }
         if q.consonantsOnly && choseong.contains(k) { return 650 }
         if k.count >= (q.consonantsOnly ? 3 : 2) && joined.contains(k) { return 600 }
+        // 오타: 넷부터는 한 번, 여덟부터는 두 번까지 봐준다. 치는 중이므로 이름의 앞부분과 견준다.
+        if k.count >= 4 && !q.consonantsOnly {
+            let slips = k.count >= 8 ? 2 : 1
+            if ([joined] + words).contains(where: { Self.slip(k, $0, most: slips) }) { return 400 }
+        }
         if k.count >= 3 && isSubsequence(k, of: joined) { return 300 }
         return 0
+    }
+
+    /// `b` 의 어떤 앞부분이든 `a` 에서 `most` 번 안에 고쳐지는가. 빠뜨림, 더 침, 잘못 침, 이웃한 둘의 순서 바뀜을 한 번으로 센다.
+    static func slip(_ a: String, _ b: String, most: Int) -> Bool {
+        let a = Array(a.unicodeScalars), b = Array(b.unicodeScalars.prefix(a.count + most))
+        guard b.count + most >= a.count, !b.isEmpty else { return false }
+        var before: [Int] = [], last = Array(0...b.count)
+        for i in 1...a.count {
+            var row = [i] + [Int](repeating: 0, count: b.count)
+            for j in 1...b.count {
+                row[j] = min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+                if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] { row[j] = min(row[j], before[j - 2] + 1) }
+            }
+            if row.min()! > most { return false }
+            (before, last) = (last, row)
+        }
+        return last.min()! <= most
     }
 
     private func isSubsequence(_ a: String, of b: String) -> Bool {

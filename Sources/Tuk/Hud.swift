@@ -48,7 +48,7 @@ import TukCore
         (left, launching, swapped, pinged) = (nil, false, -10, -10)
         (wheel, swipe, pull, turned) = (nil, nil, 0, 0)
         scene.tabAt = scene.angle(scene.mode)
-        (scene.cpu, scene.memory) = (CGFloat(scene.load.cpu), CGFloat(scene.load.memory))
+        (scene.cpu, scene.memory) = (CGFloat(scene.aim.cpu), CGFloat(scene.aim.memory))
         prepare()
         opened = now
         last = opened
@@ -142,12 +142,12 @@ import TukCore
             return true
         }
         let sliding = ease(&scene.tabAt, scene.angle(scene.mode) + pull, 20, 0.004)
-        let filling = [ease(&scene.cpu, CGFloat(scene.load.cpu), 12, 0.015), ease(&scene.memory, CGFloat(scene.load.memory), 12, 0.015)].contains(true)
+        let filling = [ease(&scene.cpu, CGFloat(scene.aim.cpu), 12, 0.015), ease(&scene.memory, CGFloat(scene.aim.memory), 12, 0.015)].contains(true)
         if sliding || filling { dialDirty = true }
         if let n = scene.notice?.text, n == noticed { if scene.unfold < 1 { scene.unfold = still ? 1 : min(1, scene.unfold + dt / 0.22); listDirty = true } }
         else if noticed != scene.notice?.text { noticed = scene.notice?.text; scene.unfold = still || noticed == nil ? 1 : 0; listDirty = true }
         let beat = Int(now * 1.9)
-        if beat != blink { blink = beat; scene.caretOn = still || beat % 2 == 0; if !scene.query.isEmpty { dialDirty = true } }
+        if beat != blink { blink = beat; scene.caretOn = still || beat % 2 == 0; if !scene.query.isEmpty || scene.core.alarm { dialDirty = true } }
         lean.x += (pointer.x - lean.x) * min(1, dt * 7)
         lean.y += (pointer.y - lean.y) * min(1, dt * 7)
 

@@ -18,6 +18,8 @@ are Korean only, for now.
 | <kbd>⌥V</kbd> | the clipboard |
 | two fingers up or down | turn the dial, with a tap in the trackpad for each row. Click its middle to open |
 | two fingers sideways | the next tab |
+| <kbd>⌘K</kbd> | what can be done with the chosen app or entry: hide, show in Finder, copy as one line, … |
+| <kbd>></kbd> | only commands: lock the screen, dark mode, folders, panes of System Settings |
 | <kbd>→</kbd> on an app | its windows, if the tab of windows is on |
 | <kbd>⌘,</kbd> | set up: other keys for these two, start at login, pasting |
 | <kbd>↩</kbd>, <kbd>⌘1</kbd>–<kbd>⌘9</kbd> | go to an app, or copy an entry again |
@@ -37,6 +39,8 @@ Nothing is recorded, stored or sent.
 
 ## What it does
 
+- **Type a name.** Slips are forgiven (`safrai`), and so are initials (`vsc`), Korean names of English apps, and the wrong input language.
+  Sums and units are answered in the middle of the dial (`128*1.1`, `10km mi`), and what fits nothing can go to the web or the terminal.
 - **Apps.** Those that run come first, then those you used last. Each with its recent CPU and memory, helpers included.
 - **The Mac.** Every core, memory, GPU, network, disk, battery and heat, beside the apps.
 - **Clipboard.** Text, pictures and files, up to 1,000 entries. With the Accessibility permission it pastes too; without, it copies.
