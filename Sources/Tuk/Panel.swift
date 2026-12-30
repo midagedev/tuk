@@ -8,12 +8,14 @@ final class Panel: NSPanel {
     var onKey: (NSEvent) -> Bool = { _ in false }
     var straight: (NSPoint) -> NSPoint? = { _ in nil }   // 휘고 기운 터미널 위의 자리를 편다
     var onAny: () -> Void = {}                           // 무엇이든 눌렸다
+    var onScroll: (NSEvent) -> Bool = { _ in false }
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
         let event = level(event)
         defer { onAny() }
         // ⌃⇥ 는 셸로 보내기 전에 본다. ⇥ 는 셸이 쓴다.
         if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.contains(.control), onKey(event) { return }
+        if event.type == .scrollWheel, onScroll(event) { return }
         super.sendEvent(event)
     }
     func level(_ e: NSEvent) -> NSEvent {
@@ -44,7 +46,7 @@ final class Panel: NSPanel {
     private let hud = Hud()
     private let field = NSTextField()         // 보이지 않는다. 입력과 한글 조합만 맡고, 글자는 장면이 그린다
     private let shell = Shell()
-    private var selected = 0
+    private var selected = 0, picked = 0.0, later: DispatchWorkItem?
     private var reaction: (String, Date)?
     private var made: [Int: Row] = [:]        // 보인 줄만 만든다
     private let icons = NSCache<NSString, NSImage>()
@@ -104,10 +106,18 @@ final class Panel: NSPanel {
 
         panel.contentView = back
         night.onClick = { [weak self] in self?.hide() }
+        // 포인터가 어디에 있든 굴릴 수 있다. 터미널에서 세로는 셸이 받는다.
+        let scroll: (NSEvent) -> Bool = { [weak self] e in
+            guard let self else { return false }
+            if !self.hud.scroll(e), let v = self.shell.view { v.scrollWheel(with: e); self.hud.stir() }
+            return true
+        }
+        panel.onScroll = scroll
+        night.onScroll = { _ = scroll($0) }
         hud.onOutside = { [weak self] in self?.hide() }
         hud.onTab = { [weak self] in self?.show($0) }
         hud.onRow = { [weak self] in self?.run($0) }
-        hud.onTurn = { [weak self] in guard let self else { return }; self.select(self.selected + $0) }
+        hud.onTurn = { [weak self] in self?.select($0) }
         hud.scene.row = { [weak self] in self?.row($0) ?? Row() }
 
         field.isBordered = false
@@ -232,6 +242,7 @@ final class Panel: NSPanel {
             }
         }
         hud.open()
+        if let way = ProcessInfo.processInfo.environment["TUK_SWIPE"] { swipe(way) }
         // 화면 밖의 창에는 화면 주기가 오지 않으므로 여기서 돌린다.
         let env = ProcessInfo.processInfo.environment, end = Date().addingTimeInterval(env["TUK_HOLD"].flatMap(Double.init) ?? 0.9)
         let clock = Timer(timeInterval: 1 / (env["TUK_FPS"].flatMap(Double.init) ?? 60), repeats: true) { [hud] _ in MainActor.assumeIsolated { hud.tick() } }
@@ -247,6 +258,30 @@ final class Panel: NSPanel {
         print(String(format: "그리기: 다이얼 %.1f ms × %d번, 목록 %.1f ms × %d번", k.dial / Double(max(1, k.dials)) * 1000, k.dials, k.list / Double(max(1, k.lists)) * 1000, k.lists),
               String(format: "/ 띄워 둔 동안 CPU %.1f%%", Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - used) / 1e7 / Date().timeIntervalSince(began)))
         try save(path)
+    }
+
+    /// TUK_SWIPE=손가락 가로,세로,관성: 트랙패드를 쓴 것과 같은 이벤트를 만들어 직접 준다. 시스템에는 보내지 않는다.
+    private func swipe(_ way: String) {
+        let v = way.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 3 else { return }
+        var taps = 0, rows = [selected]
+        Touch.instead = { taps += 1 }
+        func send(_ dx: Double, _ dy: Double, phase: Int64, momentum: Int64) {
+            guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else { return }
+            e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+            if let n = NSEvent(cgEvent: e) { _ = panel.onScroll(n) }
+            hud.tick()
+            if rows.last != selected { rows.append(selected) }
+            RunLoop.main.run(until: Date().addingTimeInterval(1 / 60))
+        }
+        send(0, 0, phase: 1, momentum: 0)
+        for _ in 0..<20 { send(v[0] / 20, v[1] / 20, phase: 2, momentum: 0) }
+        let held = hud.scene.focus, tab = hud.scene.tabAt
+        send(0, 0, phase: 4, momentum: 0)
+        if v[2] != 0 { for i in 0..<20 { send(0, v[2] / 20, phase: 0, momentum: i == 0 ? 1 : 2) }; send(0, 0, phase: 0, momentum: 3) }
+        print("쓸기: 탭 \(Scene.names[mode]!), 줄 \(rows), 울림 \(taps)번, 손을 뗄 때 자리 \(String(format: "%.2f, 탭 표시 %.2f", held, tab))")
     }
 
     /// 조합 중인 글자를 흉내 내, 목록을 새로 그려도 조합이 끊기지 않는지 본다. (TUK_SHOT)
@@ -407,7 +442,15 @@ final class Panel: NSPanel {
     private func select(_ row: Int, animated: Bool = true) {
         selected = min(max(row, 0), max(0, count - 1))
         hud.focus(selected, animated: animated && panel.isVisible)
-        showPreview()
+        // 빠르게 굴러가는 동안에는 지나치는 기록을 읽지 않는다. 멈칫하면 바로 보인다.
+        let now = CACurrentMediaTime(), fast = now - picked < 0.07
+        picked = now
+        later?.cancel()
+        if fast {
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, self.panel.isVisible { self.showPreview(); self.hud.touch(dial: false) } } }
+            later = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        } else { showPreview() }
         updateDial()
         if count > 0, panel.isVisible, NSWorkspace.shared.isVoiceOverEnabled {
             let r = self.row(selected)
@@ -607,7 +650,7 @@ final class Panel: NSPanel {
 
 /// 화면 전체를 흐리고 어둡게 덮는 창. macOS 26 전에는 어둡게만 한다. 어두운 곳을 누르면 닫는다.
 private final class Night: NSPanel {
-    var onClick: () -> Void = {}
+    var onClick: () -> Void = {}, onScroll: (NSEvent) -> Void = { _ in }
     private var turn = 0
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -636,7 +679,7 @@ private final class Night: NSPanel {
         base.addSubview(shade)
     }
     override var canBecomeKey: Bool { false }
-    override func sendEvent(_ event: NSEvent) { if event.type == .leftMouseDown || event.type == .rightMouseDown { onClick() } else { super.sendEvent(event) } }
+    override func sendEvent(_ event: NSEvent) { if event.type == .leftMouseDown || event.type == .rightMouseDown { onClick() } else if event.type == .scrollWheel { onScroll(event) } else { super.sendEvent(event) } }
 
     func cover(_ r: NSRect) { setFrame(r, display: true); alphaValue = 1; orderFrontRegardless() }
     func fall(on screen: NSScreen?) {

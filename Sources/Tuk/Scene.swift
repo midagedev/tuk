@@ -381,6 +381,7 @@ struct Row {
         c.setStrokeColor(O(0.85)); c.setLineWidth(1.2); c.stroke(CGRect(x: 0, y: 0, width: w, height: h))
         c.restoreGState()
     }
+    var paperOverflows: Bool { picture == nil && !preview.isEmpty && previewHeight > Self.paper.height - 40 }
     func overPaper(_ p: CGPoint) -> Bool { (mode == .clips || mode == .setup) && Self.paper.insetBy(dx: -8, dy: -12).contains(p) }
 
     /// 터미널로 가는 선과 이름표. 화면은 틀 없이 `Beam` 이 휜 유리로 비춘다.

@@ -16,6 +16,8 @@ are Korean only, for now.
 |---|---|
 | <kbd>⌘Space</kbd> | open. While Spotlight has that key, it is <kbd>⌥Space</kbd> |
 | <kbd>⌥V</kbd> | the clipboard |
+| two fingers up or down | turn the dial, with a tap in the trackpad for each row. Click its middle to open |
+| two fingers sideways | the next tab |
 | <kbd>⌘,</kbd> | set up: other keys for these two, start at login, pasting |
 | <kbd>↩</kbd>, <kbd>⌘1</kbd>–<kbd>⌘9</kbd> | go to an app, or copy an entry again |
 | <kbd>⇥</kbd>, <kbd>⌃⇥</kbd> | the next tab. In the terminal, only <kbd>⌃⇥</kbd> |

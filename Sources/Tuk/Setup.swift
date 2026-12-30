@@ -139,6 +139,12 @@ struct Combo: Codable, Equatable {
                        "고른 기록을 쓰던 앱에 바로 붙여넣습니다. 손쉬운 사용 권한이 필요합니다.\n\n권한이 없으면 복사까지만 하니, ⌘V 를 직접 누르면 됩니다.") { [weak self] in
             if Clipboard.canPaste { self?.say("이미 켜져 있습니다") } else { Clipboard.requestPaste() }
         })
+        all.append(row("haptic", "hand.tap", "트랙패드 울림", Touch.isOn ? "↩ 끄기" : "↩ 켜기", Touch.isOn ? "켜짐" : "꺼짐",
+                       "두 손가락으로 위아래로 쓸면 줄이 손을 따라 돌고, 한 줄마다 톡 울립니다. 옆으로 쓸면 탭이 바뀝니다.\n\n고른 뒤 다이얼 가운데를 누르면 열립니다.") { [weak self] in
+            Touch.isOn.toggle()
+            Touch.tap()
+            self?.onChange()
+        })
         let login = SMAppService.mainApp.status
         all.append(row("login", "power", "로그인할 때 시작", login == .enabled ? "↩ 끄기" : "↩ 켜기", login == .enabled ? "켜짐" : login == .requiresApproval ? "승인 필요" : "꺼짐",
                        "Mac 을 켜면 tuk 도 함께 켜집니다. 창 없이 메뉴 막대에만 있습니다.") { [weak self] in self?.toggleLogin() })
