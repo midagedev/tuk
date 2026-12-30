@@ -19,7 +19,7 @@ import TukCore
     private var now: Double { clock ?? CACurrentMediaTime() }
     private var dialDirty = true, listDirty = true, sideDirty = true
     private var target: CGFloat = 0, speed: CGFloat = 0, last = 0.0, opened = 0.0, jolted = -10.0, turned: CGFloat = 0
-    private var wheel: Wheel?, swipe: Swipe?, pulse = Pulse(), spent = false, reading = false, pull: CGFloat = 0, rolled = -10.0
+    private var wheel: Wheel?, swipe: Swipe?, pulse = Pulse(), spent = false, reading = false, pull: CGFloat = 0, rolled = -10.0, woken = -10.0
     private var pointer = CGPoint.zero, lean = CGPoint.zero, blink = 0
     private var noticed: String?
     private(set) var cost = (ticks: 0, dials: 0, dial: 0.0, lists: 0, list: 0.0, tubes: 0, tube: 0.0)
@@ -142,10 +142,10 @@ import TukCore
             return true
         }
         let sliding = ease(&scene.tabAt, scene.angle(scene.mode) + pull, 20, 0.004)
-        let filling = [ease(&scene.cpu, CGFloat(scene.load.cpu), 7, 0.004), ease(&scene.memory, CGFloat(scene.load.memory), 7, 0.004)].contains(true)
+        let filling = [ease(&scene.cpu, CGFloat(scene.load.cpu), 12, 0.015), ease(&scene.memory, CGFloat(scene.load.memory), 12, 0.015)].contains(true)
         if sliding || filling { dialDirty = true }
         if let n = scene.notice?.text, n == noticed { if scene.unfold < 1 { scene.unfold = still ? 1 : min(1, scene.unfold + dt / 0.22); listDirty = true } }
-        else { noticed = scene.notice?.text; scene.unfold = still || noticed == nil ? 1 : 0; listDirty = true }
+        else if noticed != scene.notice?.text { noticed = scene.notice?.text; scene.unfold = still || noticed == nil ? 1 : 0; listDirty = true }
         let beat = Int(now * 1.9)
         if beat != blink { blink = beat; scene.caretOn = still || beat % 2 == 0; if !scene.query.isEmpty { dialDirty = true } }
         lean.x += (pointer.x - lean.x) * min(1, dt * 7)
@@ -182,7 +182,7 @@ import TukCore
         cost.ticks += 1
         // 움직일 때만 화면 속도로, 나머지는 천천히.
         let busy = turning || moving || sliding || age < 0.6 || swap < 0.5 || ping < 0.35 || scene.unfold < 1
-        link?.preferredFrameRateRange = still ? .init(minimum: 2, maximum: 4, preferred: 2) : busy ? .init(minimum: 60, maximum: 120, preferred: 120) : .init(minimum: 12, maximum: 20, preferred: 15)
+        link?.preferredFrameRateRange = still ? .init(minimum: 2, maximum: 4, preferred: 2) : busy ? .init(minimum: 60, maximum: 120, preferred: 120) : now - max(woken, opened) < 3 ? .init(minimum: 12, maximum: 20, preferred: 15) : .init(minimum: 8, maximum: 12, preferred: 10)   // 손을 놓으면 더 천천히
     }
 
     // MARK: 포인터
@@ -275,6 +275,7 @@ import TukCore
     /// 쉬던 화면을 바로 빠르게 돌린다. 그러지 않으면 첫 움직임이 한 박자 늦다.
     private func wake() {
         guard link != nil, left == nil else { return }
+        woken = now
         if Look.still { tick() } else { link?.preferredFrameRateRange = .init(minimum: 60, maximum: 120, preferred: 120) }
     }
     override func scrollWheel(with event: NSEvent) { scroll(event) }
@@ -282,6 +283,7 @@ import TukCore
     override func mouseMoved(with event: NSEvent) {
         Touch.ready()
         let p = convert(event.locationInWindow, from: nil)
+        woken = now
         pointer = CGPoint(x: min(max(p.x / bounds.width * 2 - 1, -1), 1), y: min(max(p.y / bounds.height * 2 - 1, -1), 1))
     }
     override func updateTrackingAreas() {

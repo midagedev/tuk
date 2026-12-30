@@ -34,7 +34,8 @@ import TukCore
             let query = env["TUK_QUERY"] ?? ""
             // 타이머여야 기다리는 동안에도 셸의 출력이 들어온다.
             Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { _ in MainActor.assumeIsolated {
-                self.controller.show(["setup": .setup, "clips": .clips, "places": .places, "terminal": .terminal][env["TUK_MODE"] ?? ""] ?? .apps, query: query, onScreen: false)
+                if env["TUK_MODE"] == "windows" { self.controller.pretend() }
+                self.controller.show(["setup": .setup, "clips": .clips, "places": .places, "terminal": .terminal, "windows": .windows][env["TUK_MODE"] ?? ""] ?? .apps, query: query, onScreen: false)
                 if let text = env["TUK_TYPE"] {
                     RunLoop.main.run(until: Date().addingTimeInterval(env["TUK_SHELL"] == nil ? 5 : 0.5))
                     self.controller.type(text)

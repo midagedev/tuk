@@ -2,7 +2,7 @@ import AppKit
 import TukCore
 
 /// `setup` 은 탭이 아니다. 처음 켰을 때와 ⌘, 로 연다.
-enum Mode: CaseIterable { case apps, places, clips, terminal, setup }
+enum Mode: CaseIterable { case apps, places, clips, windows, terminal, setup }
 
 final class Panel: NSPanel {
     var onKey: (NSEvent) -> Bool = { _ in false }
@@ -35,6 +35,8 @@ final class Panel: NSPanel {
     private let clipboard: Clipboard
     private let places: Places
     private let setup: Setup
+    private let windows = Windows()
+    private var paneRows: [Pane] = []
     private(set) var mode = Mode.apps
     private var appRows: [AppEntry] = []
     private var placeRows: [Place] = []     // 앱 아래에 이어진다
@@ -47,7 +49,9 @@ final class Panel: NSPanel {
     private let field = NSTextField()         // 보이지 않는다. 입력과 한글 조합만 맡고, 글자는 장면이 그린다
     private let shell = Shell()
     private var selected = 0, picked = 0.0, later: DispatchWorkItem?
+    private var told = false   // 창 미리보기 안내는 한 번만
     private var reaction: (String, Date)?
+    private var pretended: [NSWindow] = []
     private var made: [Int: Row] = [:]        // 보인 줄만 만든다
     private let icons = NSCache<NSString, NSImage>()
 
@@ -73,6 +77,12 @@ final class Panel: NSPanel {
             self.updateNotice()
             if self.mode == .setup { self.reload(keepSelection: true) }   // 권한은 밖에서 바뀐다
         }
+        windows.onPicture = { [weak self] id in
+            guard let self, self.mode == .windows, let i = self.paneRows.firstIndex(where: { $0.id == id }) else { return }
+            self.made[i] = nil
+            self.hud.touch(dial: false)
+        }
+        setup.onLeave = { [weak self] in self?.hide() }
         setup.onMode = { [weak self] in self?.toggle($0) }
         setup.onShow = { [weak self] in self?.show($0) }
         setup.onChange = { [weak self] in if self?.mode == .setup { self?.reloadIfVisible() } }
@@ -156,12 +166,15 @@ final class Panel: NSPanel {
 
     func show(_ m: Mode, query: String = "", onScreen: Bool = true) {
         apps.refresh()
+        apps.pace(open: true)
         places.refresh()
-        let opening = !panel.isVisible, m = m == .places && !places.hasBattle ? .apps : m
-        hud.scene.modes = Mode.allCases.filter { $0 != .setup && ($0 != .places || places.hasBattle) }
+        let opening = !panel.isVisible, m = m == .places && !places.hasBattle || m == .windows && !Windows.isOn ? .apps : m
+        hud.scene.modes = Mode.allCases.filter { $0 != .setup && ($0 != .places || places.hasBattle) && ($0 != .windows || Windows.isOn) }
         if opening { reaction = nil }
         field.stringValue = query
+        if m == .windows { windows.refresh(apps: apps.all) }
         setMode(m)
+        if m == .windows, !Windows.canSee, !told { told = true; react("화면 기록 권한이 없어 그림 없이 보입니다", for: 5) }
         if onScreen {
             night.fall(on: screen)
             hud.stage.orderFrontRegardless()
@@ -184,9 +197,29 @@ final class Panel: NSPanel {
         hud.leave(launch: launch)
         panel.orderOut(nil)
         night.lift()
+        apps.pace(open: false)
+        windows.forget()
+        paneRows = []
         clipRows = []
         placeRows = []
         made = [:]
+    }
+
+    /// TUK_ALONE 에서 창 탭을 볼 때 쓸, 지어낸 창들. 화면 밖의 창은 macOS 가 찍어 주지 않아 배경화면 뒤에 숨긴다.
+    func pretend() {
+        let made: [(String, String, CGFloat, CGFloat)] = [("Safari", "Swift — Documentation", 1200, 800), ("Notes", "여행 준비", 720, 640), ("Xcode", "Scene.swift", 1400, 860), ("Mail", "받은 편지함", 1100, 700),
+                                                          ("Calendar", "12월", 1000, 760), ("Terminal", "zsh", 760, 480), ("Finder", "다운로드", 920, 520), ("Music", "보관함", 980, 620)]
+        for (i, m) in made.enumerated() {
+            let w = NSWindow(contentRect: NSRect(x: 40, y: 40, width: Int(m.2), height: Int(m.3)), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.title = "\(m.0) — \(m.1.replacingOccurrences(of: " — ", with: ": "))"
+            w.contentView = Backdrop(kind: i % 3 == 2 || i == 5 ? "dark" : "light")
+            w.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+            w.ignoresMouseEvents = true
+            w.orderBack(nil)
+            pretended.append(w)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     }
 
     /// 화면 밖에 시험용 바탕을 깔고 그 위에 창을 띄워, 비치는 모습까지 PNG 로 남긴다. (TUK_SHOT)
@@ -242,6 +275,7 @@ final class Panel: NSPanel {
             }
         }
         hud.open()
+        defer { if windows.cost.count > 0 { print(String(format: "미리보기 %d장, 한 장 %.0f ms", windows.cost.count, windows.cost.seconds / Double(windows.cost.count) * 1000)) } }
         if let way = ProcessInfo.processInfo.environment["TUK_SWIPE"] { swipe(way) }
         // 화면 밖의 창에는 화면 주기가 오지 않으므로 여기서 돌린다.
         let env = ProcessInfo.processInfo.environment, end = Date().addingTimeInterval(env["TUK_HOLD"].flatMap(Double.init) ?? 0.9)
@@ -393,8 +427,11 @@ final class Panel: NSPanel {
         let row = selected
         let id = clipRows.indices.contains(row) ? clipRows[row].id : nil
         let app = appRows.indices.contains(row) ? appRows[row] : nil
-        let place = place(row)
+        let place = place(row), pane = paneRows.indices.contains(row) ? paneRows[row].id : nil
         switch mode {
+        case .windows:
+            (appRows, placeRows) = ([], [])
+            paneRows = windows.search(query)
         case .apps:
             appRows = apps.search(query)
             placeRows = query.isEmpty ? [] : findPlaces()
@@ -413,10 +450,11 @@ final class Panel: NSPanel {
         }
         made = [:]
         hud.scene.count = count
-        hud.scene.empty = !query.isEmpty ? "일치하는 항목 없음" : mode == .clips ? "복사하면 여기에 쌓입니다" : "항목 없음"
+        hud.scene.empty = !query.isEmpty ? "일치하는 항목 없음" : mode == .clips ? "복사하면 여기에 쌓입니다" : mode == .windows ? "열린 창 없음" : "항목 없음"
         var next = 0
         if keepSelection {
-            if mode == .clips { next = clipRows.firstIndex { $0.id == id } ?? 0 }
+            if mode == .windows { next = paneRows.firstIndex { $0.id == pane } ?? 0 }
+            else if mode == .clips { next = clipRows.firstIndex { $0.id == id } ?? 0 }
             else if let place { next = placeRows.firstIndex { $0.id == place.id }.map { $0 + appRows.count } ?? row }
             // 고른 앱이 방금 종료됐으면 자리를 지켜 다음 앱을 고르고, 아니면 그 앱을 따라간다.
             else { next = appRows.firstIndex { $0.id == app?.id && $0.running == app?.running } ?? max(0, row) }
@@ -427,7 +465,7 @@ final class Panel: NSPanel {
         updateNotice()
     }
 
-    private var count: Int { mode == .clips ? clipRows.count : appRows.count + placeRows.count }
+    private var count: Int { mode == .clips ? clipRows.count : mode == .windows ? paneRows.count : appRows.count + placeRows.count }
 
     private func place(_ row: Int) -> Place? {
         let i = row - appRows.count
@@ -442,6 +480,8 @@ final class Panel: NSPanel {
     private func select(_ row: Int, animated: Bool = true) {
         selected = min(max(row, 0), max(0, count - 1))
         hud.focus(selected, animated: animated && panel.isVisible)
+        // 보이는 만큼만 그림을 뜬다. 고른 창에 가까운 것부터.
+        if mode == .windows { windows.look(paneRows.enumerated().filter { abs($0.offset - selected) < 12 }.sorted { abs($0.offset - selected) < abs($1.offset - selected) }.map(\.element)) }
         // 빠르게 굴러가는 동안에는 지나치는 기록을 읽지 않는다. 멈칫하면 바로 보인다.
         let now = CACurrentMediaTime(), fast = now - picked < 0.07
         picked = now
@@ -470,7 +510,8 @@ final class Panel: NSPanel {
         switch mode {
         case .setup: hud.scene.hints = [("↩", "고르기"), ("⇥", after), ("esc", "닫기")]
         case .terminal: hud.scene.hints = ([("⌃⇥", "다른 탭"), ("⌘W", "창 닫기(셸은 유지)"), ("exit", "셸 끝내기")])
-        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환"), ("⌘Q", "종료"), ("⇥", after), ("⌘T", "터미널"), ("⌘,", "설정")])
+        case .windows: hud.scene.hints = [("↩", "이 창으로"), ("← →", "고르기"), ("⌘1–9", "번호로 가기"), ("⇥", after)]
+        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환")] + (Windows.isOn ? [("→", "창 보기")] : []) + [("⌘Q", "종료"), ("⇥", after), ("⌘T", "터미널"), ("⌘,", "설정")])
         case .places: hud.scene.hints = ([("↩", "바로 가기"), ("⌘1–9", "번호로 가기"), ("⇥", after)])
         case .clips where Clipboard.canPaste: hud.scene.hints = ([("↩", "붙여넣기"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", after)])
         case .clips: hud.scene.hints = ([("↩", "복사"), ("⌘⌫", "삭제"), ("⌘,", "설정"), ("⇥", after)])
@@ -497,6 +538,14 @@ final class Panel: NSPanel {
             if p.app.isEmpty { r.icon = Look.symbol(p.symbol, 20, Look.warm); r.trail = p.state }
             else if p.app == Places.battle { r.state = p.state; r.trail = p.state }
             else { r.icon = Places.appURL(p.app).map { icon($0.path) }; r.trail = "탭" }
+        } else if mode == .windows {
+            guard paneRows.indices.contains(i) else { return r }
+            let p = paneRows[i]
+            r.title = p.title.isEmpty ? p.app : p.title
+            r.note = p.app
+            r.icon = p.url.map { icon($0.path) }
+            r.picture = windows.pictures[p.id]
+            r.shape = p.size
         } else if mode != .clips {
             guard appRows.indices.contains(i) else { return r }
             let app = appRows[i]
@@ -552,8 +601,12 @@ final class Panel: NSPanel {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): select(selected + 1)
-        case #selector(NSResponder.moveUp(_:)): select(selected - 1)
+        case #selector(NSResponder.moveDown(_:)): select(selected + (mode == .windows ? hud.scene.columns : 1))
+        case #selector(NSResponder.moveUp(_:)): select(selected - (mode == .windows ? hud.scene.columns : 1))
+        // 옮길 글자가 없을 때만 화살표를 가져온다.
+        case #selector(NSResponder.moveRight(_:)) where mode == .windows && query.isEmpty: select(selected + 1)
+        case #selector(NSResponder.moveLeft(_:)) where mode == .windows && query.isEmpty: select(selected - 1)
+        case #selector(NSResponder.moveRight(_:)) where mode == .apps && Windows.isOn && textView.selectedRange().location == (query as NSString).length && selectedApp?.running == true: show(.windows, query: selectedApp?.name ?? "")
         case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)): select(selected + 8)
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): select(selected - 8)
         case #selector(NSResponder.insertNewline(_:)): run(selected)
@@ -630,6 +683,11 @@ final class Panel: NSPanel {
         if mode == .setup {
             if row != selected { select(row) }
             place(row)?.open()
+        } else if mode == .windows {
+            guard paneRows.indices.contains(row) else { return }
+            let p = paneRows[row]
+            hide(launch: true)
+            Windows.open(p)
         } else if let p = place(row) {
             hide(launch: true)
             p.open()

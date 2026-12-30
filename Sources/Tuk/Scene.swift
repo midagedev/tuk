@@ -7,6 +7,7 @@ struct Row {
     var icon: NSImage?, usage: Usage?
     var awake = true            // 떠 있는 앱
     var state: String?          // battle 세션
+    var picture: CGImage?, shape = CGSize(width: 4, height: 3)   // 창
 }
 
 /// 화면에 그리는 모든 것. 왼쪽 위가 원점이고 크기는 늘 `size` 다. 휨과 번짐은 `Beam` 이 나중에 입힌다.
@@ -19,8 +20,8 @@ struct Row {
     /// 터미널이 옆 판들처럼 기운 정도. 오른쪽으로 갈수록 내려간다.
     static let tilt: CGFloat = 0.035
     private static let paper = CGRect(x: 1136, y: 214, width: 296, height: 330)
-    static let names: [Mode: String] = [.apps: "앱", .places: "세션·탭", .clips: "클립보드", .terminal: "터미널"]
-    /// 지금 있는 탭. battle 이 없으면 셋이다.
+    static let names: [Mode: String] = [.apps: "앱", .places: "세션·탭", .clips: "클립보드", .windows: "창", .terminal: "터미널"]
+    /// 지금 있는 탭. battle 이 없으면 세션이, 켜지 않았으면 창이 빠진다.
     var modes: [Mode] = [.apps, .places, .clips, .terminal]
     /// 탭이 고리 왼쪽에 놓이는 각도. 몇 개든 가운데를 맞춘다.
     func angle(_ m: Mode) -> CGFloat { 3.085 + 0.31 * (CGFloat(modes.count - 1) / 2 - CGFloat(modes.firstIndex(of: m) ?? 0)) }
@@ -178,7 +179,7 @@ struct Row {
         c.saveGState()
         let o = P(0, 0, -84)
         c.concatenate(CGAffineTransform(a: 0.95, b: 0.03, c: 0, d: 1, tx: o.x, ty: o.y))
-        let names: [Mode: String] = [.apps: query.isEmpty ? "켜진 앱과 최근 앱" : modes.contains(.places) ? "앱·세션·탭" : "앱 찾기", .places: "세션·탭", .clips: "복사 기록", .terminal: "터미널", .setup: "설정"]
+        let names: [Mode: String] = [.apps: query.isEmpty ? "켜진 앱과 최근 앱" : modes.contains(.places) ? "앱·세션·탭" : "앱 찾기", .places: "세션·탭", .clips: "복사 기록", .windows: "열린 창", .terminal: "터미널", .setup: "설정"]
         text(names[mode] ?? "", 0, -52, 12, Y(1), .center)
         if mode == .terminal || mode == .setup {
             Look.symbol(mode == .setup ? "gearshape" : "terminal", 40, Look.hot, .regular).map { put($0, CGRect(x: -$0.size.width / 2, y: -$0.size.height / 2 - 4, width: $0.size.width, height: $0.size.height)) }
@@ -229,6 +230,7 @@ struct Row {
             box(CGRect(x: Self.dial.x + 318, y: Self.dial.y - 16, width: Look.text(empty, Look.font(16), .white).size().width + 24, height: 32), Look.rgb(0x1A0902).withAlphaComponent(0.7).cgColor)
             text(empty, Self.dial.x + 330, Self.dial.y + 5, 16, Look.pale.cgColor)
         }
+        else if mode == .windows { drawPanes() }
         else {
             let near = Int(focus.rounded())
             for i in (max(0, near - 7)..<min(count, near + 10)).sorted(by: { abs(CGFloat($0) - focus) > abs(CGFloat($1) - focus) }) where abs(slot(i)) < 5.9 { drawRow(i) }
@@ -301,6 +303,56 @@ struct Row {
         text(r.title, tx, two ? mix(-2, -4) : mix(5, 7), two ? mix(14, 18) : mix(15, 20), color, room: room)
         if two { text(r.note, tx, mix(13, 17), mix(11, 12), on ? Look.hot.cgColor : Y(0.88), room: room) }
         c.restoreGState()
+    }
+
+    // MARK: 펼친 창들
+
+    private static let wall = CGRect(x: 712, y: 118, width: 720, height: 524)
+    /// 창이 많을수록 작게. 한 번에 석 줄까지 보이고 나머지는 굴러 올라온다.
+    var columns: Int { count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4 }
+
+    private func drawPanes() {
+        let n = columns, rows = (count + n - 1) / n, seen = min(rows, 3), wall = Self.wall
+        let w = wall.width / CGFloat(n), h = min(wall.height / CGFloat(seen), w * 0.78), top0 = wall.midY - h * CGFloat(seen) / 2
+        let low = floor(focus), at = CGFloat(Int(low) / n) + (CGFloat(Int(low + 1) / n) - CGFloat(Int(low) / n)) * (focus - low)
+        let top = min(max(at - 1, 0), CGFloat(rows - seen))
+        func centre(_ i: Int) -> CGPoint {
+            // 덜 찬 마지막 줄은 가운데로 모은다.
+            let r = i / n, inRow = min(n, count - r * n), x = wall.midX + (CGFloat(i % n) - CGFloat(inRow - 1) / 2) * w
+            return CGPoint(x: x, y: top0 + (CGFloat(r) - top + 0.5) * h + (x - wall.midX) * Self.tilt)
+        }
+        let chosen = centre(min(max(Int(focus.rounded()), 0), count - 1))
+        line([P(243, (chosen.y - Self.dial.y) / 700), CGPoint(x: wall.minX - 18, y: chosen.y), chosen], 2, Look.hot.cgColor)
+        for i in (0..<count).filter({ abs(CGFloat($0 / n) - top - CGFloat(seen - 1) / 2) < CGFloat(seen + 1) / 2 }).sorted(by: { abs(CGFloat($0) - focus) > abs(CGFloat($1) - focus) }) {
+            let r = row(i), e = max(0, 1 - abs(CGFloat(i) - focus)), o = centre(i), on = e > 0.5
+            let out = max(0, max(top - CGFloat(i / n), CGFloat(i / n) - top - CGFloat(seen - 1)))   // 화면 밖으로 나간 정도
+            let k = min((w - 20) / r.shape.width, (h - 42) / r.shape.height), size = CGSize(width: max(70, r.shape.width * k), height: max(44, r.shape.height * k))
+            c.saveGState()
+            c.setAlpha((0.86 + 0.14 * e) * (1 - min(1, out)))
+            c.concatenate(CGAffineTransform(a: 1 + 0.07 * e, b: Self.tilt, c: 0, d: 1 + 0.07 * e, tx: o.x, ty: o.y - 10))
+            let face = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+            if on { for j in [2, 1] as [CGFloat] { c.setStrokeColor(R(0.5 / j * e)); c.setLineWidth(1); c.stroke(face.offsetBy(dx: j * 6, dy: -j * 5)) } }
+            box(face, Look.rgb(0x1A0902).cgColor)
+            if let p = r.picture {
+                c.saveGState()
+                c.interpolationQuality = .low
+                c.scaleBy(x: 1, y: -1)
+                c.draw(p, in: face)
+                c.restoreGState()
+                // 고르지 않은 창은 주황 유리 너머로 본다.
+                if e < 1 { c.saveGState(); c.setBlendMode(.multiply); box(face, Look.rgb(0xC47A40).withAlphaComponent(0.85 * (1 - e)).cgColor); c.restoreGState() }
+            } else if let icon = r.icon { let s = min(56, size.height * 0.5); put(icon, CGRect(x: -s / 2, y: -s / 2, width: s, height: s)) }
+            c.setStrokeColor(on ? Look.hot.cgColor : O(0.7)); c.setLineWidth(on ? 2.2 : 1); c.stroke(face)
+            // 이름표
+            let number = i < 9 ? "⌘\(i + 1)" : "", side = number.isEmpty ? 0 : CGFloat(30), room = max(60, w - 58 - side)
+            let wide = min(room, Look.text(r.title, Look.font(12.5), .white).size().width), full = 24 + wide + 8 + side, y = face.maxY + 5
+            box(CGRect(x: -full / 2, y: y, width: full, height: 20), on ? Look.rgb(0xB43806).cgColor : Look.rgb(0x1A0902).withAlphaComponent(0.72).cgColor)
+            if let icon = r.icon { put(icon, CGRect(x: -full / 2 + 4, y: y + 2.5, width: 15, height: 15)) }
+            text(r.title, -full / 2 + 24, y + 14.5, 12.5, on ? Look.ink.cgColor : Look.pale.cgColor, room: room)
+            text(number, full / 2 - 6, y + 14, 11, on ? Look.ink.cgColor : Y(0.9), .right)
+            c.restoreGState()
+            if out < 0.5 { rowRects.append((i, CGRect(x: o.x - size.width / 2, y: o.y - 10 - size.height / 2, width: size.width, height: size.height + 26))) }
+        }
     }
 
     private func spark(_ v: [Double], _ r: CGRect, _ on: Bool) {

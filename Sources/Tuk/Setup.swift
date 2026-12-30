@@ -38,6 +38,8 @@ struct Combo: Codable, Equatable {
 /// 단축키와 처음 켰을 때의 안내. 안내는 목록의 줄로 보이고, ↩ 로 바로 바뀐다.
 @MainActor final class Setup {
     var onMode: (Mode) -> Void = { _ in }, onShow: (Mode) -> Void = { _ in }, onChange: () -> Void = {}, say: (String) -> Void = { _ in }
+    /// 시스템이 띄우는 물음이 가리지 않게 비켜 준다.
+    var onLeave: () -> Void = {}
     private(set) var failed: [String] = []
     /// ⌘Space 를 Spotlight 이 쓰고 있어 ⌥Space 로 대신 연다. 키를 직접 정했으면 보지 않는다.
     private(set) var besideSpotlight = Setup.spotlightHoldsKey
@@ -137,7 +139,14 @@ struct Combo: Codable, Equatable {
         let paste = Clipboard.canPaste
         all.append(row("paste", "arrow.right.doc.on.clipboard", "자동 붙여넣기", paste ? "골라서 ↩ 하면 바로 붙습니다" : "↩ 권한 요청하기", paste ? "켜짐" : "꺼짐",
                        "고른 기록을 쓰던 앱에 바로 붙여넣습니다. 손쉬운 사용 권한이 필요합니다.\n\n권한이 없으면 복사까지만 하니, ⌘V 를 직접 누르면 됩니다.") { [weak self] in
-            if Clipboard.canPaste { self?.say("이미 켜져 있습니다") } else { Clipboard.requestPaste() }
+            if Clipboard.canPaste { self?.say("이미 켜져 있습니다") } else { self?.onLeave(); Clipboard.requestPaste() }
+        })
+        let on = Windows.isOn, sees = Windows.canSee
+        all.append(row("windows", "macwindow.on.rectangle", "창 탭", on ? "↩ 끄기" : "↩ 켜기", !on ? "꺼짐" : sees ? "켜짐" : "권한 필요",
+                       "열린 창들을 그림으로 펼쳐 놓고 골라 갑니다. 켜면 탭이 하나 생깁니다.\n\n화면 기록 권한이 필요합니다. 허락한 뒤 tuk 을 다시 켜세요.\n\n창 탭을 볼 때 한 장씩만 작게 뜨고, 닫으면 바로 버립니다. 저장하거나 보내지 않습니다.") { [weak self] in
+            Windows.isOn.toggle()
+            self?.onChange()
+            if Windows.isOn, !Windows.canSee { self?.onLeave(); Windows.request() }
         })
         all.append(row("haptic", "hand.tap", "트랙패드 울림", Touch.isOn ? "↩ 끄기" : "↩ 켜기", Touch.isOn ? "켜짐" : "꺼짐",
                        "두 손가락으로 위아래로 쓸면 줄이 손을 따라 돌고, 한 줄마다 톡 울립니다. 옆으로 쓸면 탭이 바뀝니다.\n\n고른 뒤 다이얼 가운데를 누르면 열립니다.") { [weak self] in

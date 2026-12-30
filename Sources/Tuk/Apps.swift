@@ -24,10 +24,20 @@ final class Apps {
     private(set) var usage: [pid_t: Usage] = [:]
     var onUsage: () -> Void = {}
     private var usageTimer: DispatchSourceTimer?, vitalsTimer: DispatchSourceTimer?
-    /// 최근 2분의 이 컴퓨터. 맨 뒤가 지금이다.
+    /// 이 컴퓨터의 최근 예순 번. 맨 뒤가 지금이다.
     private(set) var vitals: [Vitals] = []
     static let vitalsLength = 60
     var onVitals: () -> Void = {}
+
+    /// 닫혀 있을 때는 10초에 한 번만 재고, 열면 바로 재며 원래 빠르기로 돌아간다.
+    func pace(open: Bool) {
+        guard open != isOpen, ProcessInfo.processInfo.environment["TUK_SHOT"] == nil else { return }
+        isOpen = open
+        for (timer, seconds) in [(vitalsTimer, 2.0), (usageTimer, 3.0)] {
+            timer?.schedule(deadline: open ? .now() : .now() + 10, repeating: open ? seconds : 10, leeway: .milliseconds(open ? Int(seconds * 100) : 2000))
+        }
+    }
+    private var isOpen = true
 
     func watchVitals(every seconds: Double = 2) {
         let sampler = VitalsSampler()
@@ -47,7 +57,7 @@ final class Apps {
         vitalsTimer = timer
     }
 
-    /// 추이를 바로 보여 줄 수 있게 창이 닫혀 있어도 잰다. 3초 × 40번 = 최근 2분.
+    /// 추이를 바로 보여 줄 수 있게 창이 닫혀 있어도 천천히 잰다.
     func watchUsage(every seconds: Double = 3) {
         let sampler = UsageSampler()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "usage", qos: .utility))
