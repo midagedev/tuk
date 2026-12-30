@@ -30,7 +30,7 @@ import ServiceManagement
         apps.refresh()
         places.refresh()
         apps.watchActivations()
-        apps.watchUsage(every: env["TUK_SHOT"] == nil ? 3 : 0.1)
+        apps.watchUsage(every: env["TUK_SHOT"] == nil || env["TUK_HOLD"] != nil ? 3 : 0.1)
         // 창을 띄우지 않고 모양과 한글 조합만 확인한다. 쓰는 사람의 입력을 가로채지 않는다.
         if let shot = env["TUK_SHOT"] {
             let query = env["TUK_QUERY"] ?? ""
@@ -48,7 +48,6 @@ import ServiceManagement
                 print(String(format: "앱 찾기 %.2f ms", Date().timeIntervalSince(start) * 50))
                 if env["TUK_MODE"] == "terminal" { print("화면:", self.controller.terminalText.debugDescription) }
                 do { try self.controller.snapshot(to: shot) } catch { print(error) }
-                print(String(format: "글리치 화면 뜨기 %.1f ms", self.controller.captureTime()))
                 print("한글 조합 유지:", self.controller.composes(["ㄸ", "떠", "떻"]))
                 NSApp.terminate(nil)
             } }

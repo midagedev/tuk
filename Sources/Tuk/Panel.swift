@@ -31,10 +31,10 @@ final class Panel: NSPanel {
 
     private let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let back = Stage()          // 투명한 바탕. 그림자와 알림 띠가 창 밖으로 나온다
-    private let card = Frame()
+    private let card = Slate(), glass = Glass(radius: 12, lift: 26, tint: 0.77), orbit = Orbit()
     private let notice = Notice()
-    private let film = Film(), halo = Halo()
-    private let position = NSTextField(labelWithString: "")   // 고른 줄 / 전체
+    private let plate = Plate(), fade = CAGradientLayer()
+    private let position = BeamLabel()   // 고른 줄 / 전체
     private let shell = Shell()
     private let shellTitle = NSTextField(labelWithString: "")
     private let field = NSTextField()
@@ -46,16 +46,17 @@ final class Panel: NSPanel {
     private let previewBox = FlippedView()
     private let previewScroll = NSScrollView()
     private let previewImage = NSImageView()
-    private let previewCard = Card(fill: Look.well, edge: Look.edge, cut: 16)
-    private let empty = NSTextField(labelWithString: "")
+    private let previewCard = Well()
+    private let empty = BeamLabel()
     private var sections: [String?] = []    // 그 줄 위에 붙는 구역 이름
     private var reaction: (String, Date)?
     private let icons = NSCache<NSString, NSImage>()
 
     /// 탭을 바꿔도 창이 움직이지 않도록 크기는 하나다.
-    private let cardSize = NSSize(width: 880, height: 564)
-    private let headerHeight: CGFloat = 66, footerHeight: CGFloat = 42
-    private let margin: CGFloat = 44, headroom: CGFloat = 52
+    private let cardSize = NSSize(width: 900, height: 580)
+    private let headerHeight: CGFloat = 76, footerHeight: CGFloat = 46
+    private let margin: CGFloat = 64, headroom: CGFloat = 64
+    private let railWidth: CGFloat = 84, gap: CGFloat = 20   // 탭 판과 큰 판 사이로 바탕이 보인다
 
     init(apps: Apps, places: Places, clipboard: Clipboard) {
         self.apps = apps
@@ -95,7 +96,7 @@ final class Panel: NSPanel {
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false   // 그림자는 잘린 모양에 맞춰 직접 그린다
+        panel.hasShadow = false   // 판마다 떠 있는 높이가 달라 그림자를 직접 그린다
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -106,17 +107,19 @@ final class Panel: NSPanel {
 
         back.wantsLayer = true
         back.onClick = { [weak self] in self?.hide() }
+        back.onMove = { [weak self] in self?.lean($0) }
         tabs.onPick = { [weak self] in self?.show($0) }
         panel.contentView = back
 
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = Look.font(23, .medium)
+        field.font = Look.font(Look.large)
         field.textColor = Look.ink
-        field.cell?.usesSingleLineMode = true
+        field.cell?.wraps = false
         field.cell?.isScrollable = true
         field.delegate = self
+        field.bloom(Look.pink, 9, 0.9)
 
         table.addTableColumn(NSTableColumn(identifier: .init("main")))
         table.headerView = nil
@@ -133,8 +136,11 @@ final class Panel: NSPanel {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
+        scroll.wantsLayer = true
+        fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+        scroll.layer?.mask = fade   // 위아래 끝은 멀어지듯 사라진다
         scroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(placeHalo), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(followScroll), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
 
         previewText.isSelectable = false
         previewText.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -146,15 +152,15 @@ final class Panel: NSPanel {
         previewScroll.scrollerStyle = .overlay
         previewImage.imageScaling = .scaleProportionallyDown
 
-        empty.font = Look.font(15, .medium)
+        empty.font = Look.font(Look.name)
         empty.textColor = Look.soft
         empty.alignment = .center
-        shell.box.layer?.borderWidth = 1
-        shell.box.layer?.borderColor = Look.edge.cgColor
-        position.font = Look.mono(12, .semibold)
-        position.textColor = Look.cyan
+        shell.box.layer?.cornerRadius = 6
+        shell.box.layer?.cornerCurve = .continuous
+        position.font = Look.font(Look.small)
+        position.textColor = Look.soft
         position.alignment = .right
-        shellTitle.font = Look.font(15, .medium)
+        shellTitle.font = Look.font(Look.name)
         shellTitle.textColor = Look.ink
         shellTitle.lineBreakMode = .byTruncatingMiddle
         shell.onTitle = { [weak self] in self?.updateShellTitle() }
@@ -162,12 +168,18 @@ final class Panel: NSPanel {
             guard let self, self.mode == .terminal, self.panel.isVisible else { return }
             self.show(.apps)
         }
-        [card, notice].forEach(back.addSubview)
-        [shell.box, shellTitle, field, position, halo, tabs, scroll, empty, previewCard, previewScroll, previewImage, footer, film].forEach(card.addSubview)
-        film.source = { [weak self] in
-            guard let self, self.panel.isVisible, self.mode != .terminal else { return nil }   // 터미널은 출력이 멈춰 보일 수 있다
-            return self.card
-        }
+        [tabs, card, notice].forEach(back.addSubview)
+        card.wantsLayer = true
+        card.layer?.masksToBounds = false
+        [glass, orbit, shell.box, shellTitle, field, position, previewCard, plate, scroll, empty, previewScroll, previewImage, footer].forEach(card.addSubview)
+    }
+
+    /// 포인터 쪽에서 빛이 온다: 앞의 판은 그림자가 눕고, 뒤의 판은 조금 밀린다.
+    private func lean(_ p: NSPoint) {
+        guard !Look.still, !back.bounds.isEmpty else { return }
+        let q = CGPoint(x: min(max(p.x / back.bounds.width * 2 - 1, -1), 1), y: min(max(p.y / back.bounds.height * 2 - 1, -1), 1))
+        plate.lean(q)
+        tabs.drift(q)
     }
 
     // MARK: 열고 닫기
@@ -184,7 +196,7 @@ final class Panel: NSPanel {
         field.stringValue = query
         setMode(m)
         if onScreen { panel.makeKeyAndOrderFront(nil) }
-        if opening && onScreen { card.boot(); film.roll(); notice.roll(true); halo.roll(true) }
+        if opening && onScreen { arrive() }
         if m == .terminal {
             shell.start()
             panel.makeFirstResponder(shell.view)
@@ -196,27 +208,51 @@ final class Panel: NSPanel {
 
     func hide() {
         panel.orderOut(nil)
-        film.stop()
-        notice.roll(false)
-        halo.roll(false)
+        for g in [glass, tabs.glass] { g.roll(false) }
+        orbit.roll(false)
+        plate.roll(false)
         clipRows = []
         placeRows = []
         previewText.stringValue = ""
         previewImage.image = nil
     }
 
-    /// 글리치용 화면을 뜨는 데 걸리는 시간(ms). (TUK_SHOT)
-    func captureTime() -> Double {
-        let start = Date()
-        for _ in 0..<5 { _ = film.capture(card) }
-        return Date().timeIntervalSince(start) * 200
+    /// 층마다 다른 거리에서 제자리로 온다. 글자는 처음부터 읽힌다.
+    private func arrive() {
+        for g in [glass, tabs.glass] { g.roll(true) }
+        orbit.roll(true)
+        plate.roll(true)
+        plate.land()
+        tabs.arrive()
+        guard !Look.still, let layer = card.layer else { return }
+        let a = CABasicAnimation(keyPath: "sublayerTransform")
+        a.fromValue = NSValue(caTransform3D: .scale(0.965, about: CGPoint(x: card.bounds.midX, y: card.bounds.midY)))
+        a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        a.duration = 0.24
+        a.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+        layer.add(a, forKey: "arrive")
     }
 
-    /// 화면 녹화 권한 없이 모양을 확인하려고 창을 PNG 로 저장한다. (TUK_SHOT)
+    /// 화면 밖에 시험용 바탕을 깔고 그 위에 창을 띄워, 비치는 모습까지 PNG 로 남긴다. (TUK_SHOT)
+    /// 자기 창만 뜨므로 화면 녹화 권한이 없어도 된다. 바탕은 TUK_BACK=light|dark|그림 경로.
     func snapshot(to path: String) throws {
-        guard let rep = back.bitmapImageRepForCachingDisplay(in: back.bounds) else { return }
-        back.cacheDisplay(in: back.bounds, to: rep)
-        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        typealias Capture = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
+        guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { return }
+        let size = panel.frame.size, at = NSPoint(x: -9000, y: 200)
+        let behind = NSWindow(contentRect: NSRect(origin: at, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        behind.isReleasedWhenClosed = false
+        behind.contentView = Backdrop(kind: ProcessInfo.processInfo.environment["TUK_BACK"] ?? "light")
+        behind.orderFrontRegardless()
+        panel.setFrameOrigin(at)
+        panel.orderFrontRegardless()
+        if let row = ProcessInfo.processInfo.environment["TUK_ROW"].flatMap(Int.init) { select(row) }
+        followScroll()
+        arrive()
+        RunLoop.main.run(until: Date().addingTimeInterval(ProcessInfo.processInfo.environment["TUK_HOLD"].flatMap(Double.init) ?? 0.9))
+        var ids: [UnsafeRawPointer?] = [panel, behind].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+        let list = CFArrayCreate(nil, &ids, ids.count, nil)!
+        guard let image = unsafeBitCast(f, to: Capture.self)(.null, list, 0)?.takeRetainedValue() else { return print("창을 뜨지 못함") }
+        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     /// 조합 중인 글자를 흉내 내, 목록을 새로 그려도 조합이 끊기지 않는지 본다. (TUK_SHOT)
@@ -247,7 +283,7 @@ final class Panel: NSPanel {
         mode = m
         field.placeholderAttributedString = NSAttributedString(
             string: [.apps: "앱·세션·탭 검색", .places: "세션·탭 검색", .clips: "복사 기록 검색"][m] ?? "",
-            attributes: [.font: Look.font(23, .medium), .foregroundColor: Look.soft.withAlphaComponent(0.8)])
+            attributes: [.font: Look.font(Look.large), .foregroundColor: Look.soft.withAlphaComponent(0.85)])
         tabs.select(m, animated: panel.isVisible)
         tabs.load = apps.load
         let terminal = m == .terminal
@@ -268,26 +304,31 @@ final class Panel: NSPanel {
         let top = area.maxY - max(headroom, area.height * 0.18)
         let frame = NSRect(x: area.midX - w / 2 - margin, y: top - h - margin, width: w + margin * 2, height: h + margin + headroom)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
-        card.frame = NSRect(x: margin, y: margin, width: w, height: h)
-        film.frame = card.bounds
-        notice.frame = NSRect(x: margin + Frame.rail, y: card.frame.maxY + 8, width: w - Frame.rail, height: 30)
+        let left = railWidth + gap, main = w - left, head = h - headerHeight
+        card.frame = NSRect(x: margin + left, y: margin, width: main, height: h)
+        glass.frame = card.bounds
+        orbit.frame = NSRect(x: main - 420, y: h * 0.5 - 265, width: 480, height: 480)
+        // 뒤쪽 판이라 조금 작고, 큰 판의 가운데에 걸린다.
+        tabs.frame = NSRect(x: margin, y: margin + (h - 436) / 2, width: railWidth, height: 436)
+        notice.frame = NSRect(x: card.frame.minX + 14, y: card.frame.maxY + 12, width: main - 28, height: 34)
 
-        let left = Frame.rail, head = h - headerHeight
-        tabs.frame = NSRect(x: 0, y: 0, width: left, height: h)
-        field.frame = NSRect(x: left + 20, y: head + 16, width: w - left - 150, height: 32)
-        position.frame = NSRect(x: w - 124, y: head + 23, width: 100, height: 16)
-        shellTitle.frame = NSRect(x: left + 22, y: head + 21, width: w - left - 50, height: 20)
-        let body = NSRect(x: left + 1, y: footerHeight, width: w - left - 1, height: h - headerHeight - footerHeight)
-        shell.box.frame = NSRect(x: body.minX + 14, y: body.minY, width: body.width - 28, height: body.height)
+        field.frame = NSRect(x: 26, y: head + 12, width: main - 150, height: 44)
+        position.frame = NSRect(x: main - 126, y: head + 25, width: 100, height: 19)
+        shellTitle.frame = NSRect(x: 28, y: head + 22, width: main - 56, height: 25)
+        let body = NSRect(x: 0, y: footerHeight, width: main, height: h - headerHeight - footerHeight)
+        shell.box.frame = NSRect(x: 16, y: body.minY + 4, width: main - 32, height: body.height)
         let clips = mode == .clips
-        scroll.frame = NSRect(x: body.minX + 8, y: body.minY, width: clips ? 420 : body.width - 16, height: body.height)
+        scroll.frame = NSRect(x: 10, y: body.minY, width: clips ? 410 : main - 20, height: body.height)
+        fade.frame = CGRect(origin: .zero, size: scroll.frame.size)
+        fade.locations = [0, 0.05, 0.98, 1]
         table.tableColumns[0].width = scroll.frame.width
-        empty.frame = NSRect(x: scroll.frame.minX, y: body.midY - 10, width: scroll.frame.width, height: 22)
+        empty.frame = NSRect(x: scroll.frame.minX, y: body.midY - 12, width: scroll.frame.width, height: 25)
         previewCard.isHidden = !clips
-        previewCard.frame = NSRect(x: scroll.frame.maxX + 8, y: body.minY + 6, width: max(40, w - scroll.frame.maxX - 24), height: body.height - 10)
-        previewScroll.frame = previewCard.frame.insetBy(dx: 4, dy: 6)
+        orbit.isHidden = clips || mode == .terminal
+        previewCard.frame = NSRect(x: scroll.frame.maxX + 12, y: body.minY + 4, width: max(40, main - scroll.frame.maxX - 28), height: body.height - 4)
+        previewScroll.frame = previewCard.frame.insetBy(dx: 4, dy: 8)
         previewImage.frame = previewCard.frame.insetBy(dx: 14, dy: 14)
-        footer.frame = NSRect(x: left + 20, y: 10, width: w - left - 60, height: 22)
+        footer.frame = NSRect(x: 26, y: 13, width: main - 52, height: 22)
     }
 
     // MARK: 알림
@@ -301,10 +342,10 @@ final class Panel: NSPanel {
 
     /// 방금 한 일, 답을 기다리는 세션, 바쁜 앱 순서로 하나만 보인다.
     private func updateNotice() {
-        if let r = reaction, r.1 > Date() { notice.show("通知", r.0, Look.cyan) }
-        else if let p = places.all.first(where: \.urgent) { notice.show("警告", "\(p.title): 세션이 답을 기다립니다", Look.red) }
-        else if let b = apps.busiest() { notice.show("負荷", "\(b.name): CPU \(Int(b.cpu))%", Look.yellow) }
-        else { notice.show("", "", Look.cyan) }
+        if let r = reaction, r.1 > Date() { notice.show("checkmark", r.0, Look.ink) }
+        else if let p = places.all.first(where: \.urgent) { notice.show("exclamationmark.bubble.fill", "\(p.title): 세션이 답을 기다립니다", Look.red) }
+        else if let b = apps.busiest() { notice.show("gauge.with.dots.needle.67percent", "\(b.name): CPU \(Int(b.cpu))%", Look.orange) }
+        else { notice.show("", "", Look.ink) }
     }
 
     // MARK: 내용
@@ -394,18 +435,25 @@ final class Panel: NSPanel {
         }
     }
 
-    @objc private func placeHalo() {
+    @objc private func followScroll() { placePlate(animated: false) }
+
+    /// 고른 줄 밑에 판을 두고, 나머지 줄은 거리만큼 물린다.
+    private func placePlate(animated: Bool) {
         let row = table.selectedRow
-        guard row >= 0, count > 0, mode != .terminal else { halo.isHidden = true; return }
+        table.enumerateAvailableRowViews { ($0 as? RowView)?.recede(abs($1 - max(row, 0)), animated: animated) }
+        guard row >= 0, count > 0, mode != .terminal else { plate.isHidden = true; return }
         var r = table.rect(ofRow: row)
-        r = NSRect(x: 6, y: r.maxY - Cell.height + 2, width: r.width - 20, height: Cell.height - 4)   // 구역 이름은 빼고
-        halo.isHidden = !scroll.contentView.bounds.intersects(r)
-        halo.place(card.convert(r, from: table))
+        r = card.convert(NSRect(x: 0, y: r.maxY - Cell.height, width: r.width, height: Cell.height), from: table)   // 구역 이름은 빼고
+        let out = mode == .clips ? 0 : card.bounds.width + 16 - r.maxX   // 유리 밖까지 나온다
+        r = NSRect(x: -16, y: r.minY, width: r.maxX + 16 + out, height: r.height)
+        let shown = r.minY >= scroll.frame.minY - 6 && r.maxY <= scroll.frame.maxY + 6
+        plate.place(r, animated: animated)
+        plate.isHidden = !shown
     }
 
     private func showPreview() {
-        placeHalo()
-        position.stringValue = count > 0 ? String(format: "%02d / %02d", table.selectedRow + 1, count) : "00"
+        placePlate(animated: panel.isVisible)
+        position.stringValue = count > 0 ? "\(table.selectedRow + 1) / \(count)" : ""
         let clips = mode == .clips
         let clip = clips && clipRows.indices.contains(table.selectedRow) ? clipRows[table.selectedRow] : nil
         let content = clip.flatMap { try? clipboard.store.content($0.id) }
@@ -424,6 +472,9 @@ final class Panel: NSPanel {
 
     func numberOfRows(in tableView: NSTableView) -> Int { count }
     func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RowView() }
+    func tableView(_ t: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        (rowView as? RowView)?.recede(abs(row - max(t.selectedRow, 0)), animated: false)
+    }
     func tableView(_ t: NSTableView, heightOfRow row: Int) -> CGFloat {
         Cell.height + (sections.indices.contains(row) && sections[row] != nil ? Cell.headerHeight : 0)
     }
@@ -489,7 +540,7 @@ final class Panel: NSPanel {
     private func icon(_ path: String) -> NSImage {
         if let i = icons.object(forKey: path as NSString) { return i }
         let i = NSWorkspace.shared.icon(forFile: path)
-        i.size = NSSize(width: 30, height: 30)
+        i.size = NSSize(width: 32, height: 32)
         icons.setObject(i, forKey: path as NSString)
         return i
     }
@@ -592,5 +643,24 @@ final class Panel: NSPanel {
             // 창이 닫히고 원래 앱의 입력 칸으로 돌아간 다음에 붙여넣는다.
             if pasting && Clipboard.canPaste { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Clipboard.paste() } }
         }
+    }
+}
+
+/// 시험용 바탕: 글자가 가장 읽기 어려운 밝은 문서, 어두운 편집기, 또는 그림.
+private final class Backdrop: NSView {
+    private let kind: String
+    init(kind: String) { self.kind = kind; super.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        if let i = NSImage(contentsOfFile: kind) { return i.draw(in: bounds) }
+        let dark = kind == "dark"
+        (dark ? Look.rgb(0x15171C) : .white).setFill()
+        bounds.fill()
+        for (i, y) in stride(from: 10, to: bounds.height, by: 22).enumerated() {
+            let c: NSColor = [.systemBlue, .systemPink, .systemGreen, dark ? .lightGray : .black][i % 4]
+            Look.text(String(repeating: "The quick brown fox 다람쥐 헌 쳇바퀴 ", count: 5), Look.font(14, bold: i % 5 == 0), c).draw(at: NSPoint(x: CGFloat(i % 3) * 40, y: y))
+        }
+        Look.rgb(0x2F6BFF).setFill()
+        NSRect(x: bounds.width * 0.6, y: bounds.height * 0.3, width: 240, height: 200).fill()
     }
 }
