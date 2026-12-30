@@ -27,7 +27,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>CFBundleAllowMixedLocalizations</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>브라우저 탭을 찾아 그 탭으로 바로 갑니다.</string>
+<key>NSAppleEventsUsageDescription</key><string>브라우저 탭으로 바로 가고, 잠자기와 다크 모드 명령을 System Events 에 부탁합니다.</string>
 </dict></plist>
 P
 sign=${SIGN_IDENTITY:-}

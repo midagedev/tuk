@@ -553,6 +553,7 @@ final class Panel: NSPanel {
             appRows = []
             placeRows = []
         case .clips:
+            (appRows, placeRows) = ([], [])
             do { clipRows = try clipboard.store.list(matching: query) }
             catch { clipRows = []; NSLog("기록 읽기 실패: %@", error.localizedDescription) }
         }
