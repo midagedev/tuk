@@ -38,6 +38,16 @@ final class Apps {
         usageTimer = timer
     }
 
+    /// 최근 다섯 번 내내 코어 하나 반 넘게 쓰는 앱 가운데 가장 바쁜 것.
+    func busiest() -> String? {
+        usage.compactMap { pid, u -> (String, Double)? in
+            let recent = u.cpu.suffix(5)
+            guard recent.count == 5, let low = recent.min(), low > 150,
+                  let name = NSRunningApplication(processIdentifier: pid)?.localizedName else { return nil }
+            return (name, low)
+        }.max { $0.1 < $1.1 }?.0
+    }
+
     /// 이름에 한글이 없는 앱의 한글 별칭.
     private static let aliases: [String: String] = [
         "com.google.Chrome": "크롬", "com.apple.Safari": "사파리", "com.apple.dt.Xcode": "엑스코드",

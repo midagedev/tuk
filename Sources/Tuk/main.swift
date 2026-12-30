@@ -33,6 +33,7 @@ import ServiceManagement
         apps.watchUsage(every: env["TUK_SHOT"] == nil ? 3 : 0.1)
         // 창을 띄우지 않고 모양과 한글 조합만 확인한다. 쓰는 사람의 입력을 가로채지 않는다.
         if let shot = env["TUK_SHOT"] {
+            if env["TUK_DARK"] != nil { NSApp.appearance = NSAppearance(named: .darkAqua) }
             let query = env["TUK_QUERY"] ?? ""
             // 타이머여야 기다리는 동안에도 셸의 출력이 들어온다.
             Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { _ in MainActor.assumeIsolated {
@@ -42,6 +43,7 @@ import ServiceManagement
                     self.controller.type(text)
                     RunLoop.main.run(until: Date().addingTimeInterval(0.7))
                 }
+                if let words = env["TUK_SAY"] { self.controller.react(.call, words) }
                 let start = Date()
                 for _ in 0..<20 { _ = self.apps.search(query) }
                 print(String(format: "앱 찾기 %.2f ms", Date().timeIntervalSince(start) * 50))
@@ -56,7 +58,7 @@ import ServiceManagement
         registerKeys()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: "Tuk")
+        statusItem.button?.image = Squirrel.statusIcon()
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
 
