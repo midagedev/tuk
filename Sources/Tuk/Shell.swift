@@ -3,28 +3,44 @@ import Yeoul
 
 /// 터미널 하나. 처음 열 때 셸을 시작하고, 창을 닫아도 계속 돈다. tuk 을 끝내면 함께 끝난다.
 @MainActor final class Shell {
-    /// 어두운 화면 둘레의 여백까지 포함한 칸.
+    /// 여백까지 포함한 칸. 보이지 않고 입력만 받는다. 보이는 것은 `paint` 로 그려 `Beam` 이 비춘다.
     let box = NSView()
+    /// 화면이 바뀌었거나 곧 바뀐다.
+    var onStir: () -> Void = {}
+    private static let theme: Theme = { var t = Theme(); t.foreground = 0xFFDCA8; t.background = 0x120803; t.cursor = 0xFFF0D0; t.selection = 0x8A3A0C; return t }()
     private(set) var view: TerminalView?
+    private var copy: NSBitmapImageRep?
     private(set) var title = ""
     var onTitle: () -> Void = {}
     var onEnd: () -> Void = {}
 
     init() {
-        box.wantsLayer = true
-        let c = Theme().background
-        box.layer?.backgroundColor = NSColor(red: CGFloat(c >> 16 & 255) / 255, green: CGFloat(c >> 8 & 255) / 255,
-                                             blue: CGFloat(c & 255) / 255, alpha: 1).cgColor
+        box.alphaValue = 0
         box.isHidden = true
+    }
+
+    /// 지금 보이는 터미널을 `r` 안에 그린다.
+    func paint(_ c: CGContext, _ r: CGRect) {
+        let t = Self.theme.background
+        c.setFillColor(Look.rgb(Int(t)).cgColor)
+        c.fill(r)
+        guard let view, box.bounds.width > 0 else { return }
+        if copy?.size != view.bounds.size { copy = view.bitmapImageRepForCachingDisplay(in: view.bounds) }
+        guard let copy else { return }
+        view.cacheDisplay(in: view.bounds, to: copy)   // yeoul 은 AppKit 이 그리게 할 때만 줄을 채운다
+        let k = r.width / box.bounds.width
+        copy.draw(in: NSRect(x: r.minX + view.frame.minX * k, y: r.minY + (box.bounds.height - view.frame.maxY) * k, width: view.frame.width * k, height: view.frame.height * k),
+                  from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     func start() {
         guard view == nil else { return }
-        let v = TerminalView(frame: box.bounds.insetBy(dx: 10, dy: 8), font: Self.font)
+        let v = TerminalView(frame: box.bounds.insetBy(dx: 10, dy: 8), font: Self.font, theme: Self.theme)
         v.autoresizingMask = [.width, .height]
         do {
             let process = try LocalProcess(Self.command())
             v.connect(process)
+            process.onOutput = { [weak self, weak v] in v?.write($0); self?.onStir() }
             // 셸이 끝나면(exit, ⌃D) 다음에 열 때 새로 시작한다.
             process.onExit = { [weak self, weak v] _ in
                 guard let self, let v, self.view === v else { return }

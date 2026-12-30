@@ -1,14 +1,11 @@
 import AppKit
-import Carbon.HIToolbox
 import TukCore
-import ServiceManagement
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controller: PanelController!
     private var clipboard: Clipboard!
     private var statusItem: NSStatusItem!
-    private var hotKeys: [HotKey] = []
-    private var failedKeys: [String] = []
+    private let setup = Setup()
     private let apps = Apps()
     private let places = Places()
 
@@ -26,7 +23,7 @@ import ServiceManagement
             alert.runModal()
             return NSApp.terminate(nil)
         }
-        controller = PanelController(apps: apps, places: places, clipboard: clipboard)
+        controller = PanelController(apps: apps, places: places, clipboard: clipboard, setup: setup)
         apps.refresh()
         places.refresh()
         apps.watchActivations()
@@ -37,7 +34,7 @@ import ServiceManagement
             let query = env["TUK_QUERY"] ?? ""
             // 타이머여야 기다리는 동안에도 셸의 출력이 들어온다.
             Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { _ in MainActor.assumeIsolated {
-                self.controller.show(["clips": .clips, "places": .places, "terminal": .terminal][env["TUK_MODE"] ?? ""] ?? .apps, query: query, onScreen: false)
+                self.controller.show(["setup": .setup, "clips": .clips, "places": .places, "terminal": .terminal][env["TUK_MODE"] ?? ""] ?? .apps, query: query, onScreen: false)
                 if let text = env["TUK_TYPE"] {
                     RunLoop.main.run(until: Date().addingTimeInterval(env["TUK_SHELL"] == nil ? 5 : 0.5))
                     self.controller.type(text)
@@ -55,18 +52,23 @@ import ServiceManagement
             return
         }
         clipboard.start()
-        registerKeys()
+        setup.register()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = Look.statusIcon()
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
 
+        // 창도 Dock 아이콘도 없는 앱이라, 처음 켰을 때 한 번은 스스로 안내한다.
+        let store = UserDefaults.standard, met = store.bool(forKey: "met") || store.object(forKey: "picked") != nil
+        store.set(true, forKey: "met")
+        if !met { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.controller.show(.setup); self.controller.react("tuk 이 켜졌습니다. \(self.setup.openKey.label) 로 언제든 엽니다", for: 10) } }
+
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--show"), i + 1 < args.count {
             let query = i + 2 < args.count ? args[i + 2] : ""
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.controller.show(args[i + 1] == "clips" ? .clips : .apps, query: query)
+                self.controller.show(["clips": .clips, "setup": .setup][args[i + 1]] ?? .apps, query: query)
             }
         }
     }
@@ -76,17 +78,6 @@ import ServiceManagement
         return false
     }
 
-    private func registerKeys() {
-        let keys: [(String, Int, Int, Mode)] = [
-            ("⌘Space", kVK_Space, cmdKey, .apps),
-            ("⌥V", kVK_ANSI_V, optionKey, .clips),
-        ]
-        for (label, key, modifiers, mode) in keys {
-            if let k = HotKey(key: key, modifiers: modifiers, action: { [weak self] in self?.controller.toggle(mode) }) { hotKeys.append(k) }
-            else { failedKeys.append(label); NSLog("단축키 등록 실패: %@", label) }
-        }
-    }
-
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, on: Bool = false) {
@@ -94,12 +85,11 @@ import ServiceManagement
             item.target = self
             item.state = on ? .on : .off
         }
-        if !failedKeys.isEmpty { add("단축키를 등록하지 못함: \(failedKeys.joined(separator: ", "))", nil) }
-        add("앱 열기  ⌘Space", #selector(showApps))
-        add("클립보드  ⌥V", #selector(showClips))
+        if !setup.failed.isEmpty { add("단축키를 등록하지 못함: \(setup.failed.joined(separator: ", "))", nil) }
+        add("앱 열기  \(setup.openKey.label)", #selector(showApps))
+        add("클립보드  \(setup.clipsKey.label)", #selector(showClips))
         menu.addItem(.separator())
-        if !Clipboard.canPaste { add("자동 붙여넣기 권한 요청…", #selector(requestPaste)) }
-        add("로그인할 때 시작", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
+        add("설정…", #selector(showSetup))
         add("클립보드 기록 모두 지우기…", #selector(clearHistory))
         menu.addItem(.separator())
         add("종료", #selector(quit))
@@ -107,14 +97,8 @@ import ServiceManagement
 
     @objc private func showApps() { controller.show(.apps) }
     @objc private func showClips() { controller.show(.clips) }
-    @objc private func requestPaste() { Clipboard.requestPaste() }
+    @objc private func showSetup() { controller.show(.setup) }
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch { NSAlert(error: error).runModal() }
-    }
     @objc private func clearHistory() {
         let alert = NSAlert()
         alert.messageText = "클립보드 기록을 모두 지울까요?"

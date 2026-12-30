@@ -10,6 +10,7 @@ struct Place {
     let state: String      // 오른쪽
     let urgent: Bool
     let terms: [Term]
+    var symbol = "", help = ""   // 설정 화면의 줄
     let open: () -> Void
 
     func matches(_ q: Query, _ raw: String) -> Bool {
@@ -30,14 +31,20 @@ final class Places {
     static let battle = "dev.midagedev.battle"
     static let ego = "com.citrolabs.ego.lite"
 
+    /// TUK_ALONE: battle 도 ego 도 없는 컴퓨터인 척한다.
+    private static let alone = ProcessInfo.processInfo.environment["TUK_ALONE"] != nil
+    /// battle 이 깔려 있는가. 없으면 세션 탭을 두지 않는다. 창을 열 때마다 다시 본다.
+    private(set) var hasBattle = !alone && appURL(battle) != nil
+
     func refresh() {
-        guard !reading else { return }
+        guard !reading, !Self.alone else { return }
+        hasBattle = Self.appURL(Self.battle) != nil
         reading = true
-        let group = DispatchGroup()
+        let group = DispatchGroup(), has = hasBattle
         group.enter()
         queue.async {
             let tool = NSHomeDirectory() + "/Library/Application Support/battle/bin/battle"
-            let found = Self.run(tool, ["ls", "--json"]).map(Session.parse) ?? []
+            let found = !has ? [] : Self.run(tool, ["ls", "--json"]).map(Session.parse) ?? []
             DispatchQueue.main.async { self.sessions = found.map(Self.place); self.onChange(); group.leave() }
         }
         group.enter()

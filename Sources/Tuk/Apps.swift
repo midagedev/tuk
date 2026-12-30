@@ -182,10 +182,14 @@ final class Apps {
         return out
     }
 
+    /// TUK_APPS: 소개 그림을 찍을 때 보일 앱만 정한다. 쉼표로 나눈 파일 이름.
+    private static let only = ProcessInfo.processInfo.environment["TUK_APPS"].map { Set($0.components(separatedBy: ",")) }
+
     func search(_ raw: String) -> [AppEntry] {
         let q = Query(raw)
         let front = NSWorkspace.shared.frontmostApplication.flatMap(Self.id)
         let ranked: [(AppEntry, Rank)] = current().compactMap { app in
+            if let only = Self.only, !only.contains(app.url.deletingPathExtension().lastPathComponent) { return nil }
             let match = q.isEmpty ? 0 : app.terms.map { $0.score(q) }.max() ?? 0
             if !q.isEmpty && match == 0 { return nil }
             return (app, Rank(match: match, running: app.running, current: app.id == front,

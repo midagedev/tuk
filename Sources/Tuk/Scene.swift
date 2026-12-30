@@ -16,17 +16,24 @@ struct Row {
     static let dialRect = CGRect(x: 20, y: 40, width: 760, height: 700), listRect = CGRect(x: 560, y: 30, width: 900, height: 720), sideRect = CGRect(x: 1136, y: 60, width: 330, height: 660)
     /// 터미널이 놓이는 자리.
     static let screen = CGRect(x: 740, y: 150, width: 660, height: 450)
+    /// 터미널이 옆 판들처럼 기운 정도. 오른쪽으로 갈수록 내려간다.
+    static let tilt: CGFloat = 0.035
     private static let paper = CGRect(x: 1136, y: 214, width: 296, height: 330)
-    static let tabs: [(Mode, String, CGFloat)] = [(.apps, "앱", 3.55), (.places, "세션·탭", 3.24), (.clips, "클립보드", 2.93), (.terminal, "터미널", 2.62)]
+    static let names: [Mode: String] = [.apps: "앱", .places: "세션·탭", .clips: "클립보드", .terminal: "터미널"]
+    /// 지금 있는 탭. battle 이 없으면 셋이다.
+    var modes: [Mode] = [.apps, .places, .clips, .terminal]
+    /// 탭이 고리 왼쪽에 놓이는 각도. 몇 개든 가운데를 맞춘다.
+    func angle(_ m: Mode) -> CGFloat { 3.085 + 0.31 * (CGFloat(modes.count - 1) / 2 - CGFloat(modes.firstIndex(of: m) ?? 0)) }
 
     var mode = Mode.apps
     // 가운데
     var query = "", caret = 0, marked = NSRange(location: NSNotFound, length: 0), picked = NSRange(location: 0, length: 0), caretOn = true
     // 다이얼
     var load = Load(), vitals: [Vitals] = [], shares: [(share: Double, mine: Bool)] = [], grow: CGFloat = 1
+    var cpu: CGFloat = 0, memory: CGFloat = 0, tabAt: CGFloat = 3.55   // 고리와 탭 표시가 지금 보이는 자리
     // 목록
     var count = 0, focus: CGFloat = 0, row: (Int) -> Row = { _ in Row() }, empty = ""
-    var hints: [(String, String)] = [], notice: (symbol: String, text: String, urgent: Bool)?
+    var hints: [(String, String)] = [], notice: (symbol: String, text: String, urgent: Bool)?, unfold: CGFloat = 1   // unfold: 알림이 펼쳐진 정도
     // 클립보드
     var preview = "", picture: NSImage?, previewTop: CGFloat = 0
     var terminalTitle = ""
@@ -109,18 +116,18 @@ struct Row {
         c.fillPath()
     }
     private func arc(_ r: CGFloat, _ a: CGFloat, _ b: CGFloat, _ w: CGFloat, _ color: CGColor, _ z: CGFloat = 0) { band(r - w / 2, r + w / 2, a, b, color, z) }
-    private func octagon(_ r: CGFloat, _ z: CGFloat, _ w: CGFloat, _ color: CGColor) { line((0..<8).map { P(r, CGFloat($0) * .pi / 4 + .pi / 8, z) }, w, color, close: true) }
+    private func octagon(_ r: CGFloat, _ z: CGFloat, _ w: CGFloat, _ color: CGColor, turn: CGFloat = 0) { line((0..<8).map { P(r, CGFloat($0) * .pi / 4 + .pi / 8 + turn, z) }, w, color, close: true) }
 
     func drawDial(_ context: CGContext) {
         c = context
-        let round = CGFloat.pi * 2
+        let round = CGFloat.pi * 2, rest = 1 - grow   // rest: 열리는 동안 층마다 다른 쪽에서 돌아 들어온다
         // 뒤 화면이 비치지 않게 받치는 원판
-        c.beginPath(); c.addLines(between: (0..<72).map { P(230, CGFloat($0) / 72 * round) }); c.closePath(); c.setFillColor(Look.rgb(0x0C0502).withAlphaComponent(0.55).cgColor); c.fillPath()
+        c.beginPath(); c.addLines(between: (0..<72).map { P(230, CGFloat($0) / 72 * round) }); c.closePath(); c.setFillColor(Look.rgb(0x0C0502).withAlphaComponent(0.66).cgColor); c.fillPath()
         // 가장 먼 층
-        octagon(300, 190, 1.6, R(0.6)); octagon(312, 190, 1, R(0.25))
-        arc(262, -1.9, 2.6, 3, R(0.5), 130); arc(272, -0.4, 1.1, 8, R(0.3), 130)
+        octagon(300 * (1 + 0.16 * rest), 190, 1.6, R(0.6), turn: -1.1 * rest); octagon(312 * (1 + 0.28 * rest), 190, 1, R(0.25), turn: 0.8 * rest)
+        arc(262, -1.9 + 2 * rest, 2.6 + 2 * rest, 3, R(0.5), 130); arc(272, -0.4 - 2.4 * rest, 1.1 - 2.4 * rest, 8, R(0.3), 130)
         // 눈금
-        for i in 0..<180 {
+        for i in 0..<Int(180 * grow) {
             let a = CGFloat(i) / 180 * round, long = i % 15 == 0
             line([P(232, a), P(long ? 246 : 237, a)], 1, long ? Y(0.95) : O(0.45))
         }
@@ -133,7 +140,7 @@ struct Row {
             band(204, 204 + 2 + 20 * v * grow, a, a + span / CGFloat(n) * 0.66, i > n - 4 ? Look.hot.cgColor : O(0.3 + 0.6 * CGFloat(i) / CGFloat(n)))
         }
         // 토막 난 고리: 떠 있는 앱들이 메모리를 나눠 쓰는 몫. 고른 앱이 희다.
-        var a = CGFloat.pi * 0.62
+        var a = CGFloat.pi * 0.62 - 1.2 * rest
         for (i, s) in shares.enumerated() {
             let w = CGFloat(s.share) * .pi * 1.62 * grow
             band(174, 194, a, a + w, s.mine ? Look.hot.cgColor : O(max(0.25, 0.72 - 0.06 * CGFloat(i))), -26)
@@ -141,7 +148,7 @@ struct Row {
         }
         arc(168, 0, round, 1, O(0.35), -26)
         // 굵은 고리 = 전체 CPU, 가는 고리 = 전체 메모리
-        let s0 = CGFloat.pi * 0.64, full = CGFloat.pi * 1.72, cpu = CGFloat(min(max(load.cpu, 0), 1)) * grow, mem = CGFloat(min(max(load.memory, 0), 1)) * grow
+        let s0 = CGFloat.pi * 0.64, full = CGFloat.pi * 1.72, cpu = min(max(self.cpu, 0), 1) * grow, mem = min(max(memory, 0), 1) * grow
         arc(148, s0, s0 + full, 15, R(0.2), -58)
         for i in 0..<30 where cpu > 0.004 {
             let t = CGFloat(i) / 30, g = Look.rgb(Int(95 + 138 * t) << 8 | 0xFF0000 | Int(14 + 120 * t))
@@ -151,28 +158,30 @@ struct Row {
         line([P(134, s0 + full * cpu, -58), P(166, s0 + full * cpu, -58)], 3, Look.ink.cgColor)
         arc(131, s0, s0 + full, 4, R(0.25), -58)
         arc(131, s0, s0 + full * mem, 4, load.pressure >= 4 ? Look.alarm.cgColor : Y(0.95), -58)
-        octagon(112, -84, 1.3, Y(0.7)); octagon(118, -84, 1, O(0.3))
+        octagon(112, -84, 1.3, Y(0.7), turn: 0.8 * rest); octagon(118, -84, 1, O(0.3), turn: -0.8 * rest)
         drawCenter()
         // 탭
         tabRects = []
-        for (m, name, at) in Self.tabs {
+        for m in modes {
+            let name = Self.names[m]!, at = angle(m)
             let on = m == mode, p = P(276, at)
-            band(on ? 250 : 254, on ? 264 : 259, at - 0.12, at + 0.12, on ? Look.hot.cgColor : O(0.6))
+            band(254, 259, at - 0.12, at + 0.12, O(0.6))
             let room = Look.text(name, Look.font(on ? 15 : 13), .white).size().width
             box(CGRect(x: p.x - room - 8, y: p.y - 12, width: room + 14, height: 24), Look.rgb(0x1A0902).withAlphaComponent(0.62).cgColor)
             let w = text(name, p.x, p.y + 5, on ? 15 : 13, on ? Look.hot.cgColor : Y(0.95), .right)
             tabRects.append((m, CGRect(x: p.x - w - 14, y: p.y - 22, width: w + 50, height: 44)))
         }
+        if mode != .setup { band(250, 264, tabAt - 0.12, tabAt + 0.12, Look.hot.cgColor) }
     }
 
     private func drawCenter() {
         c.saveGState()
         let o = P(0, 0, -84)
         c.concatenate(CGAffineTransform(a: 0.95, b: 0.03, c: 0, d: 1, tx: o.x, ty: o.y))
-        let names: [Mode: String] = [.apps: query.isEmpty ? "켜진 앱과 최근 앱" : "앱·세션·탭", .places: "세션·탭", .clips: "복사 기록", .terminal: "터미널"]
+        let names: [Mode: String] = [.apps: query.isEmpty ? "켜진 앱과 최근 앱" : modes.contains(.places) ? "앱·세션·탭" : "앱 찾기", .places: "세션·탭", .clips: "복사 기록", .terminal: "터미널", .setup: "설정"]
         text(names[mode] ?? "", 0, -52, 12, Y(1), .center)
-        if mode == .terminal {
-            Look.symbol("terminal", 40, Look.hot, .regular).map { put($0, CGRect(x: -$0.size.width / 2, y: -$0.size.height / 2 - 4, width: $0.size.width, height: $0.size.height)) }
+        if mode == .terminal || mode == .setup {
+            Look.symbol(mode == .setup ? "gearshape" : "terminal", 40, Look.hot, .regular).map { put($0, CGRect(x: -$0.size.width / 2, y: -$0.size.height / 2 - 4, width: $0.size.width, height: $0.size.height)) }
         } else if query.isEmpty {
             text("\(count)", 0, 17, 56, Look.hot.cgColor, .center)
             text("찾을 말을 치세요", 0, 44, 12, Y(1), .center)
@@ -216,11 +225,14 @@ struct Row {
         c = context
         rowRects = []
         if mode == .terminal { drawTerminal() }
-        else if count == 0 { text(empty, Self.dial.x + 330, Self.dial.y + 5, 16, Look.pale.cgColor) }
+        else if count == 0 {
+            box(CGRect(x: Self.dial.x + 318, y: Self.dial.y - 16, width: Look.text(empty, Look.font(16), .white).size().width + 24, height: 32), Look.rgb(0x1A0902).withAlphaComponent(0.7).cgColor)
+            text(empty, Self.dial.x + 330, Self.dial.y + 5, 16, Look.pale.cgColor)
+        }
         else {
             let near = Int(focus.rounded())
             for i in (max(0, near - 7)..<min(count, near + 10)).sorted(by: { abs(CGFloat($0) - focus) > abs(CGFloat($1) - focus) }) where abs(slot(i)) < 5.9 { drawRow(i) }
-            if mode == .clips { drawPaper() }
+            if mode == .clips || mode == .setup { drawPaper() }
         }
         if let notice { drawNotice(notice.symbol, notice.text, notice.urgent) }
         var x: CGFloat = 700
@@ -243,7 +255,7 @@ struct Row {
     }
 
     private func drawRow(_ i: Int) {
-        let r = row(i), clips = mode == .clips, d = CGFloat(i) - focus, away = abs(d), e = max(0, 1 - away), at = slot(i)
+        let r = row(i), clips = mode == .clips || mode == .setup, d = CGFloat(i) - focus, away = abs(d), e = max(0, 1 - away), at = slot(i)
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * e }
         let y = at * 43.5 + max(-1, min(1, d)) * 18, phi = asin(max(-0.95, min(0.95, y / 352)))
         let x = Self.dial.x + 345 * cos(phi) - 38 - 14 * e, cy = Self.dial.y + y
@@ -258,7 +270,7 @@ struct Row {
         c.concatenate(CGAffineTransform(a: far, b: at * 0.013 * (1 - 0.7 * e), c: 0, d: far, tx: x, ty: cy))
         rowRects.append((i, CGRect(x: x, y: cy - h / 2 - 2, width: w * far, height: h + 4)))
         if e > 0.3 { for k in [2, 1] as [CGFloat] { c.setStrokeColor(R(0.5 / k * e)); c.setLineWidth(1); c.stroke(CGRect(x: k * 8, y: -h / 2 - k * 6, width: w, height: h)) } }
-        plate(w, h); c.setFillColor(Look.rgb(0x6A2202).withAlphaComponent(0.78).cgColor); c.fillPath()
+        plate(w, h); c.setFillColor(Look.rgb(0x6A2202).withAlphaComponent(0.86).cgColor); c.fillPath()
         let face = CGRect(x: 0, y: -h / 2, width: w, height: h)
         if e > 0 { c.saveGState(); plate(w, h); c.clip(); c.setAlpha(e); c.interpolationQuality = .none; c.draw(Self.burning, in: face); c.restoreGState() }
         plate(w, h)
@@ -347,8 +359,8 @@ struct Row {
         box(CGRect(x: 0, y: 0, width: w, height: h), Look.rgb(0x1A0902).withAlphaComponent(0.92).cgColor)
         box(CGRect(x: 0, y: 0, width: w, height: 24), O(0.95))
         let dark = Look.rgb(0x2A0C00).cgColor
-        text(picture == nil ? "내용" : "그림", 10, 17, 13, dark, bold: true)
-        text(picture.map { "\(Int($0.size.width)) × \(Int($0.size.height))" } ?? "\(preview.split(separator: "\n", omittingEmptySubsequences: false).count)줄 · \(preview.count)자", w - 10, 17, 12, dark, .right, bold: true)
+        text(mode == .setup ? "안내" : picture == nil ? "내용" : "그림", 10, 17, 13, dark, bold: true)
+        if mode != .setup { text(picture.map { "\(Int($0.size.width)) × \(Int($0.size.height))" } ?? "\(preview.split(separator: "\n", omittingEmptySubsequences: false).count)줄 · \(preview.count)자", w - 10, 17, 12, dark, .right, bold: true) }
         c.saveGState()
         let inner = CGRect(x: 12, y: 32, width: w - 24, height: h - 40)
         c.clip(to: inner)
@@ -359,7 +371,7 @@ struct Row {
             let style = NSMutableParagraphStyle()
             style.lineSpacing = 3
             // 코드의 괄호와 0/O 가 헷갈리지 않게 내용은 고정폭 글꼴로 보인다.
-            let t = NSAttributedString(string: String(preview.prefix(5_000)), attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: Look.rgb(0xFFE9C4), .paragraphStyle: style])
+            let t = NSAttributedString(string: String(preview.prefix(5_000)), attributes: [.font: mode == .setup ? Look.font(14) : NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: Look.rgb(0xFFE9C4), .paragraphStyle: style])
             previewHeight = ceil(t.boundingRect(with: CGSize(width: inner.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
             previewTop = min(max(0, previewTop), max(0, previewHeight - inner.height))
             t.draw(with: CGRect(x: inner.minX, y: inner.minY - previewTop, width: inner.width, height: previewHeight + 20), options: [.usesLineFragmentOrigin])
@@ -369,34 +381,32 @@ struct Row {
         c.setStrokeColor(O(0.85)); c.setLineWidth(1.2); c.stroke(CGRect(x: 0, y: 0, width: w, height: h))
         c.restoreGState()
     }
-    func overPaper(_ p: CGPoint) -> Bool { mode == .clips && Self.paper.insetBy(dx: -8, dy: -12).contains(p) }
+    func overPaper(_ p: CGPoint) -> Bool { (mode == .clips || mode == .setup) && Self.paper.insetBy(dx: -8, dy: -12).contains(p) }
 
-    /// 터미널 둘레. 안쪽 화면은 휘지 않으므로 틀도 비추고 나면 반듯해지게 미리 거꾸로 휜다.
+    /// 터미널로 가는 선과 이름표. 화면은 틀 없이 `Beam` 이 휜 유리로 비춘다.
     private func drawTerminal() {
-        let r = Self.screen.insetBy(dx: -7, dy: -7)
-        func edge(_ r: CGRect) -> [CGPoint] {
-            let k = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.minX, y: r.minY)]
-            return zip(k, k.dropFirst()).flatMap { a, b in (0..<16).map { Self.bent(CGPoint(x: a.x + (b.x - a.x) * CGFloat($0) / 16, y: a.y + (b.y - a.y) * CGFloat($0) / 16)) } }
-        }
-        let q = P(243, -0.1), at = CGPoint(x: r.minX, y: Self.dial.y)
-        line([q, CGPoint(x: r.minX - 16, y: at.y), Self.bent(at)], 2.5, Look.hot.cgColor)
-        line(edge(r.offsetBy(dx: 8, dy: 8)), 1, R(0.5), close: true)
-        c.beginPath(); c.addLines(between: edge(r)); c.closePath(); c.setFillColor(Look.rgb(0x101113).cgColor); c.fillPath()
-        let bar = CGRect(x: r.minX, y: r.minY - 26, width: r.width, height: 26)
-        c.beginPath(); c.addLines(between: edge(bar)); c.closePath(); c.setFillColor(O(0.95)); c.fillPath()
-        let p = Self.bent(CGPoint(x: bar.minX + 12, y: bar.maxY - 8))
-        text(terminalTitle, p.x, p.y, 13.5, Look.rgb(0x2A0C00).cgColor, bold: true, room: r.width - 40)
-        line(edge(r), 1.6, Y(0.95), close: true)
+        let r = Self.screen, t = Self.tilt, at = CGPoint(x: r.minX, y: r.midY - t * r.width / 2)
+        line([P(243, -0.1), CGPoint(x: at.x - 18, y: at.y), at], 2.5, Look.hot.cgColor)
+        c.saveGState()
+        c.concatenate(CGAffineTransform(a: 1, b: t, c: 0, d: 1, tx: 0, ty: -t * r.midX))
+        let w = min(r.width - 80, Look.text(terminalTitle, Look.font(13), .white).size().width) + 20, tag = CGRect(x: r.minX + 26, y: r.minY - 29, width: w, height: 22)
+        box(tag, Look.rgb(0x1A0902).withAlphaComponent(0.7).cgColor)
+        box(CGRect(x: tag.minX, y: tag.minY, width: 3, height: tag.height), Look.hot.cgColor)
+        text(terminalTitle, tag.minX + 11, tag.maxY - 6.5, 13, Y(1), room: r.width - 80)
+        c.restoreGState()
     }
 
     private func drawNotice(_ symbol: String, _ words: String, _ urgent: Bool) {
-        let x: CGFloat = 742, y: CGFloat = 74, w = min(384, Look.text(words, Look.font(13), .white).size().width + 48), r = CGRect(x: x, y: y, width: w, height: 28)
+        let x: CGFloat = 742, y: CGFloat = 74, whole = min(384, Look.text(words, Look.font(13), .white).size().width + 48)
+        let w = max(3, whole * (1 - pow(1 - unfold, 3))), r = CGRect(x: x, y: y, width: w, height: 28)
         line([P(312, -1.18, 190), CGPoint(x: x - 40, y: r.midY), CGPoint(x: x, y: r.midY)], 1, Y(0.8))
         box(r, urgent ? Look.hot.cgColor : Look.rgb(0x4A1800).withAlphaComponent(0.9).cgColor)
         c.setStrokeColor(Y(1)); c.setLineWidth(1); c.stroke(r)
+        c.saveGState(); defer { c.restoreGState() }
+        c.clip(to: r)
         let color = urgent ? Look.rgb(0x3A1000) : Look.hot
         if let i = Look.symbol(symbol, 13, color, .semibold) { put(i, CGRect(x: x + 11, y: r.midY - i.size.height / 2, width: i.size.width, height: i.size.height)) }
-        text(words, x + 36, r.midY + 4.5, 13, color.cgColor, room: w - 44)
+        text(words, x + 36, r.midY + 4.5, 13, color.cgColor, room: whole - 44)
     }
 
     // MARK: 계기판 (앱 탭의 오른쪽)
@@ -485,6 +495,12 @@ struct Row {
     static func bent(_ p: CGPoint) -> CGPoint {
         let x = p.x / size.width * 2 - 1, y = p.y / size.height * 2 - 1, k = (1 + Beam.bend * (x * x * 0.8 + y * y * 0.6)) / (1 + Beam.bend * 0.3)
         return CGPoint(x: (x * k + 1) / 2 * size.width, y: (y * k + 1) / 2 * size.height)
+    }
+    /// 화면의 한 점에 비치는 터미널 속 자리. 셰이더의 `glass` 와 같은 식이다.
+    static func tube(_ p: CGPoint, lean: CGPoint) -> CGPoint {
+        let b = bent(p), r = screen, x = b.x - lean.x * 0.0016 * size.width, y = b.y - lean.y * 0.0016 * size.height - tilt * (x - r.midX)
+        let u = (x - r.minX) / r.width * 2 - 1, v = (y - r.minY) / r.height * 2 - 1
+        return CGPoint(x: r.midX + u * (1 + 0.030 * v * v) * r.width / 2, y: r.midY + v * (1 + 0.045 * u * u) * r.height / 2)
     }
     func forget() { if inks.count > 150 { inks = [:] }; lines.removeAllObjects(); rowRects = []; preview = ""; picture = nil }
 }

@@ -1,21 +1,29 @@
 import AppKit
 import TukCore
 
-enum Mode: CaseIterable {
-    case apps, places, clips, terminal
-    func next(_ step: Int) -> Mode {
-        let all = Mode.allCases
-        return all[(all.firstIndex(of: self)! + step + all.count) % all.count]
-    }
-}
+/// `setup` 은 탭이 아니다. 처음 켰을 때와 ⌘, 로 연다.
+enum Mode: CaseIterable { case apps, places, clips, terminal, setup }
 
 final class Panel: NSPanel {
     var onKey: (NSEvent) -> Bool = { _ in false }
+    var straight: (NSPoint) -> NSPoint? = { _ in nil }   // 휘고 기운 터미널 위의 자리를 편다
+    var onAny: () -> Void = {}                           // 무엇이든 눌렸다
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
+        let event = level(event)
+        defer { onAny() }
         // ⌃⇥ 는 셸로 보내기 전에 본다. ⇥ 는 셸이 쓴다.
         if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.contains(.control), onKey(event) { return }
         super.sendEvent(event)
+    }
+    func level(_ e: NSEvent) -> NSEvent {
+        switch e.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .mouseMoved:
+            guard let p = straight(e.locationInWindow) else { return e }
+            return NSEvent.mouseEvent(with: e.type, location: p, modifierFlags: e.modifierFlags, timestamp: e.timestamp, windowNumber: e.windowNumber, context: nil,
+                                      eventNumber: e.eventNumber, clickCount: e.type == .mouseMoved ? 0 : e.clickCount, pressure: e.type == .mouseMoved ? 0 : e.pressure) ?? e
+        default: return e
+        }
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { onKey(event) || super.performKeyEquivalent(with: event) }
 }
@@ -24,6 +32,7 @@ final class Panel: NSPanel {
     private let apps: Apps
     private let clipboard: Clipboard
     private let places: Places
+    private let setup: Setup
     private(set) var mode = Mode.apps
     private var appRows: [AppEntry] = []
     private var placeRows: [Place] = []     // 앱 아래에 이어진다
@@ -40,8 +49,9 @@ final class Panel: NSPanel {
     private var made: [Int: Row] = [:]        // 보인 줄만 만든다
     private let icons = NSCache<NSString, NSImage>()
 
-    init(apps: Apps, places: Places, clipboard: Clipboard) {
+    init(apps: Apps, places: Places, clipboard: Clipboard, setup: Setup) {
         self.apps = apps
+        self.setup = setup
         self.places = places
         self.clipboard = clipboard
         super.init()
@@ -59,7 +69,12 @@ final class Panel: NSPanel {
             self.made = [:]
             self.updateDial()
             self.updateNotice()
+            if self.mode == .setup { self.reload(keepSelection: true) }   // 권한은 밖에서 바뀐다
         }
+        setup.onMode = { [weak self] in self?.toggle($0) }
+        setup.onShow = { [weak self] in self?.show($0) }
+        setup.onChange = { [weak self] in if self?.mode == .setup { self?.reloadIfVisible() } }
+        setup.say = { [weak self] in if self?.panel.isVisible == true { self?.react($0, for: 4) } }
         apps.onVitals = { [weak self] in if let self, self.panel.isVisible { self.updateDial(list: false) } }
         places.onChange = { [weak self] in
             guard let self else { return }
@@ -73,7 +88,9 @@ final class Panel: NSPanel {
     var isVisible: Bool { panel.isVisible }
 
     private func build() {
-        panel.level = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 2)   // 메뉴 막대까지 덮는 `night` 바로 위
+        panel.level = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 3)   // 메뉴 막대까지 덮는 `night`, 그림이 있는 `hud.stage`, 그 위
+        hud.stage.level = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 2)
+        panel.ignoresMouseEvents = false   // 투명한 창이지만 누름은 여기서 받는다
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false   // 판마다 떠 있는 높이가 달라 그림자를 직접 그린다
@@ -112,6 +129,13 @@ final class Panel: NSPanel {
         }
         back.addSubview(hud)
         [field, shell.box].forEach(hud.addSubview)
+        panel.straight = { [weak self] p in
+            guard let self, self.mode == .terminal, p.x >= self.shell.box.convert(self.shell.box.bounds, to: nil).minX - 12 else { return nil }
+            return self.hud.inTube(p)
+        }
+        panel.onAny = { [weak self] in if let self, self.mode == .terminal { self.hud.stir() } }
+        shell.onStir = { [weak self] in self?.hud.stir() }
+        hud.paint = { [weak self] in self?.shell.paint($0, $1) }
     }
 
     // MARK: 열고 닫기
@@ -123,12 +147,14 @@ final class Panel: NSPanel {
     func show(_ m: Mode, query: String = "", onScreen: Bool = true) {
         apps.refresh()
         places.refresh()
-        let opening = !panel.isVisible
+        let opening = !panel.isVisible, m = m == .places && !places.hasBattle ? .apps : m
+        hud.scene.modes = Mode.allCases.filter { $0 != .setup && ($0 != .places || places.hasBattle) }
         if opening { reaction = nil }
         field.stringValue = query
         setMode(m)
         if onScreen {
             night.fall(on: screen)
+            hud.stage.orderFrontRegardless()
             panel.makeKeyAndOrderFront(nil)
         }
         if opening && onScreen { hud.open() } else if !opening { hud.jolt() }
@@ -142,10 +168,12 @@ final class Panel: NSPanel {
         updateQuery()
     }
 
-    func hide() {
+    /// 입력과 초점은 바로 돌려준다. 꺼지는 그림만 0.2초 남는다.
+    func hide(launch: Bool = false) {
+        setup.cancel()
+        hud.leave(launch: launch)
         panel.orderOut(nil)
         night.lift()
-        hud.close()
         clipRows = []
         placeRows = []
         made = [:]
@@ -165,8 +193,44 @@ final class Panel: NSPanel {
         behind.orderFrontRegardless()
         night.cover(NSRect(origin: at, size: size))
         panel.setFrameOrigin(at)
+        hud.stage.setFrame(panel.frame, display: true)
+        hud.stage.orderFrontRegardless()
         panel.orderFrontRegardless()
         if let row = ProcessInfo.processInfo.environment["TUK_ROW"].flatMap(Int.init) { select(row) }
+        func save(_ path: String) throws {
+            var ids: [UnsafeRawPointer?] = [panel, hud.stage, night, behind].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+            let list = CFArrayCreate(nil, &ids, ids.count, nil)!
+            guard let image = unsafeBitCast(f, to: Capture.self)(CGRect.null, list, 0)?.takeRetainedValue() else { return print("창을 뜨지 못함") }
+            try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+        // TUK_FILM: 정해 둔 시각마다 한 장씩, 여는 데서 닫는 데까지 남긴다. TUK_END=run 이면 줄을 고르며 닫는다.
+        if let dir = ProcessInfo.processInfo.environment["TUK_FILM"] {
+            let rate = 60.0, launch = ProcessInfo.processInfo.environment["TUK_END"] == "run", other: Mode = mode == .apps ? .clips : .apps
+            hud.clock = 1000
+            hud.open()
+            let acts: [Int: () -> Void] = [54: { self.select(self.selected + 1) }, 64: { self.select(self.selected + 1) }, 84: { self.hud.ping() },
+                                           launch ? -1 : 108: { self.show(other, onScreen: false); self.hud.stage.setFrame(self.panel.frame, display: true) },
+                                           launch ? 108 : 156: { self.hud.leave(launch: launch); self.panel.alphaValue = 0 }]
+            for i in 0..<(launch ? 122 : 170) {
+                hud.clock = 1000 + Double(i) / rate
+                acts[i]?()
+                let end = launch ? 108 : 156
+                night.alphaValue = min(1, i < end ? CGFloat(i) / 12 : max(0, 1 - CGFloat(i - end) / 12))
+                hud.tick()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                try save(String(format: "%@/%03d.png", dir, i))
+            }
+            return
+        }
+        // TUK_PICK=x,y: 그 자리(장면의 점)를 두 번 누른다. 기운 터미널에서 보이는 낱말이 골라지는지 본다.
+        if let p = ProcessInfo.processInfo.environment["TUK_PICK"]?.split(separator: ",").compactMap({ Double($0) }), p.count == 2 {
+            let z = panel.frame.width / Scene.size.width, spot = NSPoint(x: p[0] * z, y: panel.frame.height - p[1] * z)
+            // 창에 보내면 창이 키보드를 가져가므로, 같은 계산을 거쳐 그 자리의 뷰에 바로 준다.
+            if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: spot, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1).map(panel.level) {
+                back.hitTest(e.locationInWindow)?.mouseDown(with: e)
+                print("고른 글:", shell.view?.selectedText ?? "없음")
+            }
+        }
         hud.open()
         // 화면 밖의 창에는 화면 주기가 오지 않으므로 여기서 돌린다.
         let env = ProcessInfo.processInfo.environment, end = Date().addingTimeInterval(env["TUK_HOLD"].flatMap(Double.init) ?? 0.9)
@@ -179,12 +243,10 @@ final class Panel: NSPanel {
         wheel?.invalidate()
         let k = hud.cost
         print("틱 \(hud.cost.ticks)번")
+        if k.tubes > 0 { print(String(format: "터미널 %.1f ms × %d번", k.tube / Double(k.tubes) * 1000, k.tubes)) }
         print(String(format: "그리기: 다이얼 %.1f ms × %d번, 목록 %.1f ms × %d번", k.dial / Double(max(1, k.dials)) * 1000, k.dials, k.list / Double(max(1, k.lists)) * 1000, k.lists),
               String(format: "/ 띄워 둔 동안 CPU %.1f%%", Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - used) / 1e7 / Date().timeIntervalSince(began)))
-        var ids: [UnsafeRawPointer?] = [panel, night, behind].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
-        let list = CFArrayCreate(nil, &ids, ids.count, nil)!
-        guard let image = unsafeBitCast(f, to: Capture.self)(.null, list, 0)?.takeRetainedValue() else { return print("창을 뜨지 못함") }
-        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        try save(path)
     }
 
     /// 조합 중인 글자를 흉내 내, 목록을 새로 그려도 조합이 끊기지 않는지 본다. (TUK_SHOT)
@@ -233,6 +295,7 @@ final class Panel: NSPanel {
         let w = (s.width * z).rounded(), h = (s.height * z).rounded()
         let frame = NSRect(x: min(area.midX - w / 2 + 90 * z, max(area.minX, area.maxX - w)).rounded(), y: (area.midY - h / 2 + (area.height - h) * 0.12).rounded(), width: w, height: h)
         if panel.frame.size != frame.size || !panel.isVisible { panel.setFrame(frame, display: false) }
+        if panel.frame != hud.stage.frame { hud.stage.setFrame(panel.frame, display: false) }
         hud.frame = back.bounds
         field.frame = NSRect(x: (Scene.dial.x - 90) * z, y: (Scene.dial.y - 28) * z, width: 180 * z, height: 44 * z)
         let t = Scene.screen
@@ -268,10 +331,10 @@ final class Panel: NSPanel {
     // MARK: 알림
 
     /// 방금 한 일을 잠깐 알린다.
-    func react(_ words: String) {
-        reaction = (words, Date().addingTimeInterval(2.2))
+    func react(_ words: String, for seconds: Double = 2.2) {
+        reaction = (words, Date().addingTimeInterval(seconds))
         updateNotice()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { [weak self] in if self?.panel.isVisible == true { self?.updateNotice() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.1) { [weak self] in if self?.panel.isVisible == true { self?.updateNotice() } }
     }
 
     /// 방금 한 일, 답을 기다리는 세션, 바쁜 앱 순서로 하나만 보인다.
@@ -300,6 +363,9 @@ final class Panel: NSPanel {
         case .apps:
             appRows = apps.search(query)
             placeRows = query.isEmpty ? [] : findPlaces()
+        case .setup:
+            appRows = []
+            placeRows = setup.rows()
         case .places:
             appRows = []
             placeRows = findPlaces()
@@ -349,13 +415,22 @@ final class Panel: NSPanel {
         }
     }
 
+    /// ⇥ 로 가는 다음 탭.
+    private func next(_ step: Int) -> Mode {
+        let all = hud.scene.modes
+        guard let at = all.firstIndex(of: mode) else { return .apps }
+        return all[(at + step + all.count) % all.count]
+    }
+
     private func updateFooter() {
+        let after = Scene.names[next(1)]!
         switch mode {
+        case .setup: hud.scene.hints = [("↩", "고르기"), ("⇥", after), ("esc", "닫기")]
         case .terminal: hud.scene.hints = ([("⌃⇥", "다른 탭"), ("⌘W", "창 닫기(셸은 유지)"), ("exit", "셸 끝내기")])
-        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환"), ("⌘Q", "종료"), ("⇥", "세션·탭"), ("⌘T", "터미널")])
-        case .places: hud.scene.hints = ([("↩", "바로 가기"), ("⌘1–9", "번호로 가기"), ("⇥", "클립보드")])
-        case .clips where Clipboard.canPaste: hud.scene.hints = ([("↩", "붙여넣기"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", "터미널")])
-        case .clips: hud.scene.hints = ([("↩", "복사"), ("⌘⌫", "삭제"), ("⌘,", "자동 붙여넣기 권한 요청"), ("⇥", "터미널")])
+        case .apps: hud.scene.hints = ([("↩", "열기"), ("⌘1–9", "바로 전환"), ("⌘Q", "종료"), ("⇥", after), ("⌘T", "터미널"), ("⌘,", "설정")])
+        case .places: hud.scene.hints = ([("↩", "바로 가기"), ("⌘1–9", "번호로 가기"), ("⇥", after)])
+        case .clips where Clipboard.canPaste: hud.scene.hints = ([("↩", "붙여넣기"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", after)])
+        case .clips: hud.scene.hints = ([("↩", "복사"), ("⌘⌫", "삭제"), ("⌘,", "설정"), ("⇥", after)])
         }
     }
 
@@ -364,6 +439,7 @@ final class Panel: NSPanel {
         s.previewTop = 0
         s.preview = ""
         s.picture = nil
+        if mode == .setup { s.preview = place(selected)?.help ?? "" }
         guard mode == .clips, clipRows.indices.contains(selected) else { return }
         let clip = clipRows[selected], content = try? clipboard.store.content(clip.id)
         if clip.kind == .image { s.picture = content?.data.flatMap(NSImage.init(data:)) } else { s.preview = content?.text ?? "" }
@@ -375,7 +451,8 @@ final class Panel: NSPanel {
         if let p = place(i) {
             r.title = p.title.replacingOccurrences(of: "\n", with: " ")
             r.note = p.note.replacingOccurrences(of: "\n", with: " ")
-            if p.app == Places.battle { r.state = p.state; r.trail = p.state }
+            if p.app.isEmpty { r.icon = Look.symbol(p.symbol, 20, Look.warm); r.trail = p.state }
+            else if p.app == Places.battle { r.state = p.state; r.trail = p.state }
             else { r.icon = Places.appURL(p.app).map { icon($0.path) }; r.trail = "탭" }
         } else if mode != .clips {
             guard appRows.indices.contains(i) else { return r }
@@ -428,7 +505,7 @@ final class Panel: NSPanel {
 
     // MARK: 키보드
 
-    func controlTextDidChange(_ obj: Notification) { reload() }
+    func controlTextDidChange(_ obj: Notification) { hud.ping(); reload() }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
@@ -438,8 +515,8 @@ final class Panel: NSPanel {
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): select(selected - 8)
         case #selector(NSResponder.insertNewline(_:)): run(selected)
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): run(selected, pasting: false)
-        case #selector(NSResponder.insertBacktab(_:)): show(mode.next(-1))
-        case #selector(NSResponder.insertTab(_:)): show(mode.next(1))
+        case #selector(NSResponder.insertBacktab(_:)): show(next(-1))
+        case #selector(NSResponder.insertTab(_:)): show(next(1))
         case #selector(NSResponder.cancelOperation(_:)): hide()
         default: return false
         }
@@ -451,7 +528,7 @@ final class Panel: NSPanel {
 
     private func handleShortcut(_ e: NSEvent) -> Bool {
         if e.keyCode == 48, e.modifierFlags.contains(.control) {
-            show(mode.next(e.modifierFlags.contains(.shift) ? -1 : 1))
+            show(next(e.modifierFlags.contains(.shift) ? -1 : 1))
             return true
         }
         guard e.modifierFlags.intersection([.command, .option, .control]) == .command else { return false }
@@ -480,7 +557,7 @@ final class Panel: NSPanel {
         case 13: hide()                                   // ⌘W
         case 17: show(.terminal)                          // ⌘T
         case 12 where mode == .apps: quitSelected()       // ⌘Q
-        case 43: hide(); Clipboard.requestPaste()         // ⌘,
+        case 43: show(.setup)                             // ⌘,
         case 51 where mode == .clips: deleteSelected()    // ⌘⌫
         default: return false
         }
@@ -507,18 +584,21 @@ final class Panel: NSPanel {
     }
 
     private func run(_ row: Int, pasting: Bool = true) {
-        if let p = place(row) {
-            hide()
+        if mode == .setup {
+            if row != selected { select(row) }
+            place(row)?.open()
+        } else if let p = place(row) {
+            hide(launch: true)
             p.open()
         } else if mode != .clips {
             guard appRows.indices.contains(row) else { return }
             let app = appRows[row], q = query
-            hide()
+            hide(launch: true)
             apps.open(app, query: q)
         } else {
             guard clipRows.indices.contains(row) else { return }
             guard clipboard.copy(clipRows[row]) else { NSSound.beep(); return }
-            hide()
+            hide(launch: true)
             // 창이 닫히고 원래 앱의 입력 칸으로 돌아간 다음에 붙여넣는다.
             if pasting && Clipboard.canPaste { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Clipboard.paste() } }
         }
@@ -552,7 +632,7 @@ private final class Night: NSPanel {
         let shade = NSView(frame: base.bounds)
         shade.autoresizingMask = [.width, .height]
         shade.wantsLayer = true
-        shade.layer?.backgroundColor = Look.rgb(0x070301).withAlphaComponent(0.42).cgColor
+        shade.layer?.backgroundColor = Look.rgb(0x070301).withAlphaComponent(0.30).cgColor
         base.addSubview(shade)
     }
     override var canBecomeKey: Bool { false }
@@ -564,13 +644,15 @@ private final class Night: NSPanel {
         turn += 1
         if !isVisible { alphaValue = 0 }
         if frame != screen.frame { setFrame(screen.frame, display: true) }
+        ignoresMouseEvents = false
         orderFrontRegardless()
-        fade(to: 1, 0.16)
+        fade(to: 1, 0.2)
     }
     func lift() {
         turn += 1
         let mine = turn
-        fade(to: 0, 0.12) { [weak self] in if let self, self.turn == mine { self.orderOut(nil) } }
+        ignoresMouseEvents = true   // 걷히는 동안에도 아래 앱을 누를 수 있다
+        fade(to: 0, 0.2) { [weak self] in if let self, self.turn == mine { self.orderOut(nil) } }
     }
     private func fade(to a: CGFloat, _ seconds: Double, then: @escaping () -> Void = {}) {
         NSAnimationContext.runAnimationGroup({ $0.duration = Look.still ? 0 : seconds; animator().alphaValue = a }, completionHandler: then)
