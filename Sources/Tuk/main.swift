@@ -31,6 +31,7 @@ import ServiceManagement
         places.refresh()
         apps.watchActivations()
         apps.watchUsage(every: env["TUK_SHOT"] == nil || env["TUK_HOLD"] != nil ? 3 : 0.1)
+        apps.watchVitals(every: env["TUK_SHOT"] == nil || env["TUK_HOLD"] != nil ? 2 : 0.1)
         // 창을 띄우지 않고 모양과 한글 조합만 확인한다. 쓰는 사람의 입력을 가로채지 않는다.
         if let shot = env["TUK_SHOT"] {
             let query = env["TUK_QUERY"] ?? ""

@@ -23,7 +23,29 @@ final class Apps {
     // MARK: 사용량
     private(set) var usage: [pid_t: Usage] = [:]
     var onUsage: () -> Void = {}
-    private var usageTimer: DispatchSourceTimer?
+    private var usageTimer: DispatchSourceTimer?, vitalsTimer: DispatchSourceTimer?
+    /// 최근 2분의 이 컴퓨터. 맨 뒤가 지금이다.
+    private(set) var vitals: [Vitals] = []
+    static let vitalsLength = 60
+    var onVitals: () -> Void = {}
+
+    func watchVitals(every seconds: Double = 2) {
+        let sampler = VitalsSampler()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "vitals", qos: .utility))
+        timer.schedule(deadline: .now(), repeating: seconds, leeway: .milliseconds(Int(seconds * 100)))
+        var first = true
+        timer.setEventHandler { [weak self] in
+            let v = sampler.sample()
+            if first { first = false; return }   // 첫 값은 견줄 앞의 값이 없다
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.vitals = (self.vitals + [v]).suffix(Self.vitalsLength)
+                self.onVitals()
+            }
+        }
+        timer.resume()
+        vitalsTimer = timer
+    }
 
     /// 추이를 바로 보여 줄 수 있게 창이 닫혀 있어도 잰다. 3초 × 40번 = 최근 2분.
     func watchUsage(every seconds: Double = 3) {
@@ -49,7 +71,7 @@ final class Apps {
     }
 
     var load: Load {
-        Load(cpu: usage.values.reduce(0) { $0 + ($1.cpu.last ?? 0) } / 100 / Double(ProcessInfo.processInfo.activeProcessorCount))
+        Load(cpu: vitals.last?.cpu ?? 0)
     }
 
     /// 이름에 한글이 없는 앱의 한글 별칭.

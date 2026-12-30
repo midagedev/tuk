@@ -9,7 +9,7 @@ import QuartzCore
     static let bend: CGFloat = 0.05
     struct Uniforms {
         var size = SIMD2<Float>(1, 1), dial = SIMD2<Float>()      // 점 단위. dial 은 다이얼 가운데
-        var dialRect = SIMD4<Float>(), listRect = SIMD4<Float>()  // 화면에 대한 비율: x, y, w, h
+        var dialRect = SIMD4<Float>(), listRect = SIMD4<Float>(), sideRect = SIMD4<Float>()  // 화면에 대한 비율: x, y, w, h
         var lean = SIMD2<Float>()
         var time: Float = 0, bend: Float = 0, glitch: Float = 0, open: Float = 1
         var ambient: Float = 0, zoom: Float = 1, scale: Float = 2, pad: Float = 0
@@ -44,7 +44,7 @@ import QuartzCore
     let layer = CAMetalLayer()
     private let device: MTLDevice, queue: MTLCommandQueue, main: MTLRenderPipelineState, shrink: MTLRenderPipelineState
     private let near: MPSImageGaussianBlur, wide: MPSImageGaussianBlur
-    private(set) var dial: Sheet?, list: Sheet?
+    private(set) var dial: Sheet?, list: Sheet?, side: Sheet?
     private var small: MTLTexture?, glow: MTLTexture?, haze: MTLTexture?
     var uniforms = Uniforms()
 
@@ -72,13 +72,14 @@ import QuartzCore
     }
 
     /// 창이 열릴 때 만들고 닫힐 때 버린다. 닫혀 있는 동안에는 메모리를 쥐지 않는다.
-    func open(size: CGSize, zoom: CGFloat, scale: CGFloat, dialRect: CGRect, listRect: CGRect) {
+    func open(size: CGSize, zoom: CGFloat, scale: CGFloat, dialRect: CGRect, listRect: CGRect, sideRect: CGRect) {
         let px = CGSize(width: (size.width * zoom * scale).rounded(), height: (size.height * zoom * scale).rounded())
         guard dial == nil || layer.drawableSize != px else { return }
         layer.contentsScale = scale
         layer.drawableSize = px
         dial = Sheet(device, rect: dialRect, scale: zoom * scale)
         list = Sheet(device, rect: listRect, scale: zoom * scale)
+        side = Sheet(device, rect: sideRect, scale: zoom * scale)
         let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(px.width) / 4, height: Int(px.height) / 4, mipmapped: false)
         t.usage = [.shaderRead, .shaderWrite, .renderTarget]
         t.storageMode = .private
@@ -87,14 +88,15 @@ import QuartzCore
         uniforms.size = SIMD2(Float(size.width), Float(size.height))
         uniforms.dialRect = part(dialRect)
         uniforms.listRect = part(listRect)
+        uniforms.sideRect = part(sideRect)
         uniforms.zoom = Float(zoom)
         uniforms.scale = Float(scale)
         uniforms.bend = Float(Self.bend)
     }
-    func close() { (dial, list, small, glow, haze) = (nil, nil, nil, nil, nil) }
+    func close() { (dial, list, side, small, glow, haze) = (nil, nil, nil, nil, nil, nil) }
 
     func render(fresh: Bool) {
-        guard let dial, let list, let small, let glow, let haze, let out = layer.nextDrawable(), let b = queue.makeCommandBuffer() else { return }
+        guard let dial, let list, let side, let small, let glow, let haze, let out = layer.nextDrawable(), let b = queue.makeCommandBuffer() else { return }
         func pass(_ to: MTLTexture, _ p: MTLRenderPipelineState, _ textures: [MTLTexture]) {
             let d = MTLRenderPassDescriptor()
             d.colorAttachments[0].texture = to
@@ -109,11 +111,11 @@ import QuartzCore
             e.endEncoding()
         }
         if fresh {
-            pass(small, shrink, [dial.texture, list.texture])
+            pass(small, shrink, [dial.texture, list.texture, side.texture])
             near.encode(commandBuffer: b, sourceTexture: small, destinationTexture: glow)
             wide.encode(commandBuffer: b, sourceTexture: small, destinationTexture: haze)
         }
-        pass(out.texture, main, [dial.texture, list.texture, glow, haze])
+        pass(out.texture, main, [dial.texture, list.texture, side.texture, glow, haze])
         b.present(out)
         b.commit()
     }
@@ -121,7 +123,7 @@ import QuartzCore
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
-    struct U { float2 size, dial; float4 dialRect, listRect; float2 lean; float time, bend, glitch, open, ambient, zoom, scale, pad; };
+    struct U { float2 size, dial; float4 dialRect, listRect, sideRect; float2 lean; float time, bend, glitch, open, ambient, zoom, scale, pad; };
     struct V { float4 at [[position]]; float2 uv; };
     vertex V corner(uint i [[vertex_id]]) {
         float2 p = float2((i << 1) & 2, i & 2);
@@ -129,18 +131,20 @@ import QuartzCore
     }
     constexpr sampler S(filter::linear, address::clamp_to_zero);
     static float hash(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-    static float4 pick(texture2d<float> d, texture2d<float> l, constant U& u, float2 s) {
+    static float4 pick(texture2d<float> d, texture2d<float> l, texture2d<float> m, constant U& u, float2 s) {
         float4 a = d.sample(S, (s + u.lean * 0.0030 - u.dialRect.xy) / u.dialRect.zw);
         float4 b = l.sample(S, (s - u.lean * 0.0016 - u.listRect.xy) / u.listRect.zw);
+        float4 e = m.sample(S, (s - u.lean * 0.0034 - u.sideRect.xy) / u.sideRect.zw);
+        a = e + a * (1 - e.a);
         return b + a * (1 - b.a);
     }
-    fragment float4 shrink(V in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> d [[texture(0)]], texture2d<float> l [[texture(1)]]) {
+    fragment float4 shrink(V in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> d [[texture(0)]], texture2d<float> l [[texture(1)]], texture2d<float> side [[texture(2)]]) {
         float2 e = 1 / (u.size * u.zoom * u.scale);
-        return (pick(d, l, u, in.uv + e * float2(-1, -1)) + pick(d, l, u, in.uv + e * float2(1, -1))
-              + pick(d, l, u, in.uv + e * float2(-1, 1)) + pick(d, l, u, in.uv + e * float2(1, 1))) / 4;
+        return (pick(d, l, side, u, in.uv + e * float2(-1, -1)) + pick(d, l, side, u, in.uv + e * float2(1, -1))
+              + pick(d, l, side, u, in.uv + e * float2(-1, 1)) + pick(d, l, side, u, in.uv + e * float2(1, 1))) / 4;
     }
-    fragment float4 beam(V in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> d [[texture(0)]], texture2d<float> l [[texture(1)]],
-                         texture2d<float> glow [[texture(2)]], texture2d<float> haze [[texture(3)]]) {
+    fragment float4 beam(V in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> d [[texture(0)]], texture2d<float> l [[texture(1)]], texture2d<float> side [[texture(2)]],
+                         texture2d<float> glow [[texture(3)]], texture2d<float> haze [[texture(4)]]) {
         float2 q = in.uv * 2 - 1;
         float r2 = q.x * q.x * 0.8 + q.y * q.y * 0.6;
         float k = (1 + u.bend * r2) / (1 + u.bend * 0.3);
@@ -157,7 +161,7 @@ import QuartzCore
         float4 c = 0;
         float2 s0 = q * (k - split) * 0.5 + 0.5, s2 = q * (k + split) * 0.5 + 0.5;
         s0.x += shift - tear * 0.0022; s2.x += shift + tear * 0.0022;
-        float4 a = pick(d, l, u, s0), b = pick(d, l, u, mid + float2(shift, 0)), e = pick(d, l, u, s2);
+        float4 a = pick(d, l, side, u, s0), b = pick(d, l, side, u, mid + float2(shift, 0)), e = pick(d, l, side, u, s2);
         c = float4(a.r, b.g, e.b, (a.a + b.a + e.a) / 3);
         // 주사선은 두 점마다 한 줄. 훑고 지나가는 띠와 다이얼을 도는 빛.
         float line = 0.86 + 0.14 * sin(in.at.y / u.scale * M_PI_F);
@@ -171,7 +175,7 @@ import QuartzCore
         float3 light = (g.rgb * 0.34 + h.rgb * 0.62) * breath * (1 + 0.6 * sweep);
         // 뒤 화면은 `Night` 가 통째로 어둡게 한다. 여기서는 빛 둘레만 조금 더 가라앉힌다.
         float2 m = abs(q);
-        float shade = min(0.35, h.a * 0.6) * (1 - smoothstep(0.9, 1.0, max(m.x, m.y)));
+        float shade = min(0.62, h.a * 1.5) * (1 - smoothstep(0.9, 1.0, max(m.x, m.y)));
         float3 dark = float3(0.030, 0.012, 0.004) * shade + (grain * 0.05) * shade;
         float show = smoothstep(0.0, 1.0, saturate((u.open * 1.5 - abs(q.y) * 0.5) * 1.0));
         float4 o = float4(c.rgb + dark * (1 - c.a), c.a + shade * (1 - c.a));

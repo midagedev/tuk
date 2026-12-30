@@ -123,4 +123,22 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue((0.01...1).contains(l.memory), "\(l.memory)")
         XCTAssertTrue([1, 2, 4].contains(l.pressure), "\(l.pressure)")
     }
+
+    func testVitals() {
+        let s = VitalsSampler()
+        _ = s.sample()
+        usleep(200_000)
+        let v = s.sample()
+        XCTAssertEqual(v.cores.count, ProcessInfo.processInfo.processorCount)
+        XCTAssertTrue(v.cores.allSatisfy { (0...1).contains($0) })
+        XCTAssertGreaterThan(v.app, 0)
+        XCTAssertLessThanOrEqual(v.app + v.wired + v.packed, v.memory * 1.05)
+        XCTAssertGreaterThan(v.diskSize, v.diskFree)
+        XCTAssertGreaterThan(v.uptime, 0)
+        XCTAssertEqual(Vitals.size(999), "999 B")
+        XCTAssertEqual(Vitals.size(999_600), "1.0 MB")
+        XCTAssertEqual(Vitals.size(412_300_000_000), "412 GB")
+        XCTAssertEqual(Vitals.gigs(51_539_607_552), "48")
+        XCTAssertEqual(Vitals.since(90_000), "1일")
+    }
 }

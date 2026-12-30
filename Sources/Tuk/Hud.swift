@@ -6,7 +6,7 @@ import AppKit
     private let beam = Beam()
     var onRow: (Int) -> Void = { _ in }, onTab: (Mode) -> Void = { _ in }, onOutside: () -> Void = {}, onTurn: (Int) -> Void = { _ in }
     private var link: CADisplayLink?
-    private var dialDirty = true, listDirty = true
+    private var dialDirty = true, listDirty = true, sideDirty = true
     private var target: CGFloat = 0, speed: CGFloat = 0, last = 0.0, opened = 0.0, jolted = -10.0, turned: CGFloat = 0
     private var pointer = CGPoint.zero, lean = CGPoint.zero, blink = 0
     private(set) var cost = (ticks: 0, dials: 0, dial: 0.0, lists: 0, list: 0.0)
@@ -38,14 +38,15 @@ import AppKit
     }
     private func prepare() {
         guard bounds.width > 0 else { return }
-        beam?.open(size: Scene.size, zoom: zoom, scale: window?.backingScaleFactor ?? 2, dialRect: Scene.dialRect, listRect: Scene.listRect)
-        (dialDirty, listDirty) = (true, true)
+        beam?.open(size: Scene.size, zoom: zoom, scale: window?.backingScaleFactor ?? 2, dialRect: Scene.dialRect, listRect: Scene.listRect, sideRect: Scene.sideRect)
+        (dialDirty, listDirty, sideDirty) = (true, true, true)
     }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); if link != nil { prepare() } }
 
-    func touch(dial: Bool = true, list: Bool = true) {
+    func touch(dial: Bool = true, list: Bool = true, side: Bool = false) {
         if dial { dialDirty = true }
         if list { listDirty = true }
+        if side { sideDirty = true }
         if Look.still, link != nil { tick() }
     }
     /// 고른 줄로 돌린다.
@@ -74,15 +75,16 @@ import AppKit
             listDirty = true
         }
         let age = still ? 9 : now - opened, grow = CGFloat(1 - pow(1 - min(age / 0.5, 1), 3))
-        if grow != scene.grow { scene.grow = grow; dialDirty = true }
+        if grow != scene.grow { scene.grow = grow; dialDirty = true; sideDirty = true }
         let beat = Int(now * 1.9)
         if beat != blink { blink = beat; scene.caretOn = still || beat % 2 == 0; if !scene.query.isEmpty { dialDirty = true } }
         lean.x += (pointer.x - lean.x) * min(1, dt * 7)
         lean.y += (pointer.y - lean.y) * min(1, dt * 7)
 
-        let fresh = dialDirty || listDirty, t0 = Self.work
+        let fresh = dialDirty || listDirty || sideDirty, t0 = Self.work
         if dialDirty { beam.dial?.draw(scene.drawDial); dialDirty = false; cost.dials += 1; cost.dial += Self.work - t0 }
         let t1 = Self.work
+        if sideDirty { beam.side?.draw(scene.drawSide); sideDirty = false }
         if listDirty { beam.list?.draw(scene.drawList); listDirty = false; cost.lists += 1; cost.list += Self.work - t1 }
 
         beam.uniforms.dial = SIMD2(Float(Scene.dial.x), Float(Scene.dial.y))

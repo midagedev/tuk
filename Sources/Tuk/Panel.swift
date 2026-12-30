@@ -37,7 +37,6 @@ final class Panel: NSPanel {
     private let shell = Shell()
     private var selected = 0
     private var reaction: (String, Date)?
-    private var history: [Double] = []        // 전체 CPU 의 추이
     private var made: [Int: Row] = [:]        // 보인 줄만 만든다
     private let icons = NSCache<NSString, NSImage>()
 
@@ -56,12 +55,12 @@ final class Panel: NSPanel {
         // 고른 자리와 입력은 그대로 두고 숫자만 바꾼다.
         apps.onUsage = { [weak self] in
             guard let self else { return }
-            self.history = (self.history + [self.apps.load.cpu]).suffix(96)
             guard self.panel.isVisible else { return }
             self.made = [:]
             self.updateDial()
             self.updateNotice()
         }
+        apps.onVitals = { [weak self] in if let self, self.panel.isVisible { self.updateDial(list: false) } }
         places.onChange = { [weak self] in
             guard let self else { return }
             self.updateNotice()
@@ -257,13 +256,13 @@ final class Panel: NSPanel {
     }
 
     /// 떠 있는 앱들이 메모리를 나눠 쓰는 몫을 큰 것부터 여덟까지.
-    private func updateDial() {
+    private func updateDial(list: Bool = true) {
         let s = hud.scene, mine = selectedApp?.pid
         s.load = apps.load
-        s.history = history
+        s.vitals = apps.vitals
         let all = apps.usage.map { (pid: $0.key, bytes: $0.value.memory.last ?? 0) }.sorted { $0.bytes > $1.bytes }, sum = max(1, all.reduce(0) { $0 + $1.bytes })
         s.shares = all.prefix(8).map { ($0.bytes / sum, $0.pid == mine) }
-        hud.touch()
+        hud.touch(list: list, side: !list)
     }
 
     // MARK: 알림
@@ -553,7 +552,7 @@ private final class Night: NSPanel {
         let shade = NSView(frame: base.bounds)
         shade.autoresizingMask = [.width, .height]
         shade.wantsLayer = true
-        shade.layer?.backgroundColor = Look.rgb(0x070301).withAlphaComponent(0.74).cgColor
+        shade.layer?.backgroundColor = Look.rgb(0x070301).withAlphaComponent(0.42).cgColor
         base.addSubview(shade)
     }
     override var canBecomeKey: Bool { false }

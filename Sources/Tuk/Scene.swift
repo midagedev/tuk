@@ -13,7 +13,7 @@ struct Row {
 @MainActor final class Scene {
     static let size = CGSize(width: 1480, height: 780)
     static let dial = CGPoint(x: 400, y: 390)
-    static let dialRect = CGRect(x: 20, y: 40, width: 760, height: 700), listRect = CGRect(x: 560, y: 30, width: 900, height: 720)
+    static let dialRect = CGRect(x: 20, y: 40, width: 760, height: 700), listRect = CGRect(x: 560, y: 30, width: 900, height: 720), sideRect = CGRect(x: 1136, y: 60, width: 330, height: 660)
     /// 터미널이 놓이는 자리.
     static let screen = CGRect(x: 740, y: 150, width: 660, height: 450)
     private static let paper = CGRect(x: 1136, y: 214, width: 296, height: 330)
@@ -23,7 +23,7 @@ struct Row {
     // 가운데
     var query = "", caret = 0, marked = NSRange(location: NSNotFound, length: 0), picked = NSRange(location: 0, length: 0), caretOn = true
     // 다이얼
-    var load = Load(), history: [Double] = [], shares: [(share: Double, mine: Bool)] = [], grow: CGFloat = 1
+    var load = Load(), vitals: [Vitals] = [], shares: [(share: Double, mine: Bool)] = [], grow: CGFloat = 1
     // 목록
     var count = 0, focus: CGFloat = 0, row: (Int) -> Row = { _ in Row() }, empty = ""
     var hints: [(String, String)] = [], notice: (symbol: String, text: String, urgent: Bool)?
@@ -114,6 +114,8 @@ struct Row {
     func drawDial(_ context: CGContext) {
         c = context
         let round = CGFloat.pi * 2
+        // 뒤 화면이 비치지 않게 받치는 원판
+        c.beginPath(); c.addLines(between: (0..<72).map { P(230, CGFloat($0) / 72 * round) }); c.closePath(); c.setFillColor(Look.rgb(0x0C0502).withAlphaComponent(0.55).cgColor); c.fillPath()
         // 가장 먼 층
         octagon(300, 190, 1.6, R(0.6)); octagon(312, 190, 1, R(0.25))
         arc(262, -1.9, 2.6, 3, R(0.5), 130); arc(272, -0.4, 1.1, 8, R(0.3), 130)
@@ -124,11 +126,11 @@ struct Row {
         }
         arc(230, 0, round, 1, O(0.5))
         // 바깥 막대: 최근 CPU. 흰 쪽이 지금이다.
-        let n = 96, from = -CGFloat.pi * 0.95, span = CGFloat.pi * 1.45
+        let n = Apps.vitalsLength, from = -CGFloat.pi * 0.95, span = CGFloat.pi * 1.45
         arc(203, from, from + span, 1, O(0.7))
         for i in 0..<n {
-            let k = history.count - n + i, v = k >= 0 ? CGFloat(min(max(history[k], 0), 1)) : 0, a = from + CGFloat(i) / CGFloat(n) * span
-            band(204, 204 + 2 + 20 * v * grow, a, a + 0.031, i > n - 6 ? Look.hot.cgColor : O(0.3 + 0.6 * CGFloat(i) / CGFloat(n)))
+            let k = vitals.count - n + i, v = k >= 0 ? CGFloat(vitals[k].cpu) : 0, a = from + CGFloat(i) / CGFloat(n) * span
+            band(204, 204 + 2 + 20 * v * grow, a, a + span / CGFloat(n) * 0.66, i > n - 4 ? Look.hot.cgColor : O(0.3 + 0.6 * CGFloat(i) / CGFloat(n)))
         }
         // 토막 난 고리: 떠 있는 앱들이 메모리를 나눠 쓰는 몫. 고른 앱이 희다.
         var a = CGFloat.pi * 0.62
@@ -156,6 +158,8 @@ struct Row {
         for (m, name, at) in Self.tabs {
             let on = m == mode, p = P(276, at)
             band(on ? 250 : 254, on ? 264 : 259, at - 0.12, at + 0.12, on ? Look.hot.cgColor : O(0.6))
+            let room = Look.text(name, Look.font(on ? 15 : 13), .white).size().width
+            box(CGRect(x: p.x - room - 8, y: p.y - 12, width: room + 14, height: 24), Look.rgb(0x1A0902).withAlphaComponent(0.62).cgColor)
             let w = text(name, p.x, p.y + 5, on ? 15 : 13, on ? Look.hot.cgColor : Y(0.95), .right)
             tabRects.append((m, CGRect(x: p.x - w - 14, y: p.y - 22, width: w + 50, height: 44)))
         }
@@ -222,10 +226,13 @@ struct Row {
         var x: CGFloat = 700
         for (key, label) in hints {
             let w = max(24, Look.text(key, Look.font(12), .white).size().width + 13)
+            box(CGRect(x: x, y: 664, width: w, height: 21), Look.rgb(0x1A0902).withAlphaComponent(0.8).cgColor)
             c.setStrokeColor(O(0.8)); c.setLineWidth(1)
             c.stroke(CGRect(x: x, y: 664, width: w, height: 21))
             text(key, x + w / 2, 679, 12, Look.hot.cgColor, .center)
-            x += w + 7 + text(label, x + w + 7, 679, 12, Y(0.95)) + 17
+            let room = Look.text(label, Look.font(12), .white).size().width
+            box(CGRect(x: x + w, y: 664, width: room + 13, height: 21), Look.rgb(0x1A0902).withAlphaComponent(0.62).cgColor)
+            x += w + 7 + text(label, x + w + 7, 679, 12, Y(1)) + 17
         }
     }
 
@@ -251,7 +258,7 @@ struct Row {
         c.concatenate(CGAffineTransform(a: far, b: at * 0.013 * (1 - 0.7 * e), c: 0, d: far, tx: x, ty: cy))
         rowRects.append((i, CGRect(x: x, y: cy - h / 2 - 2, width: w * far, height: h + 4)))
         if e > 0.3 { for k in [2, 1] as [CGFloat] { c.setStrokeColor(R(0.5 / k * e)); c.setLineWidth(1); c.stroke(CGRect(x: k * 8, y: -h / 2 - k * 6, width: w, height: h)) } }
-        plate(w, h); c.setFillColor(Look.rgb(0x6A2202).withAlphaComponent(0.52).cgColor); c.fillPath()
+        plate(w, h); c.setFillColor(Look.rgb(0x6A2202).withAlphaComponent(0.78).cgColor); c.fillPath()
         let face = CGRect(x: 0, y: -h / 2, width: w, height: h)
         if e > 0 { c.saveGState(); plate(w, h); c.clip(); c.setAlpha(e); c.interpolationQuality = .none; c.draw(Self.burning, in: face); c.restoreGState() }
         plate(w, h)
@@ -383,13 +390,93 @@ struct Row {
     }
 
     private func drawNotice(_ symbol: String, _ words: String, _ urgent: Bool) {
-        let x: CGFloat = 742, y: CGFloat = 74, w = min(420, Look.text(words, Look.font(13), .white).size().width + 48), r = CGRect(x: x, y: y, width: w, height: 28)
+        let x: CGFloat = 742, y: CGFloat = 74, w = min(384, Look.text(words, Look.font(13), .white).size().width + 48), r = CGRect(x: x, y: y, width: w, height: 28)
         line([P(312, -1.18, 190), CGPoint(x: x - 40, y: r.midY), CGPoint(x: x, y: r.midY)], 1, Y(0.8))
         box(r, urgent ? Look.hot.cgColor : Look.rgb(0x4A1800).withAlphaComponent(0.9).cgColor)
         c.setStrokeColor(Y(1)); c.setLineWidth(1); c.stroke(r)
         let color = urgent ? Look.rgb(0x3A1000) : Look.hot
         if let i = Look.symbol(symbol, 13, color, .semibold) { put(i, CGRect(x: x + 11, y: r.midY - i.size.height / 2, width: i.size.width, height: i.size.height)) }
         text(words, x + 36, r.midY + 4.5, 13, color.cgColor, room: w - 44)
+    }
+
+    // MARK: 계기판 (앱 탭의 오른쪽)
+
+    func drawSide(_ context: CGContext) {
+        c = context
+        guard mode == .apps, let v = vitals.last else { return }
+        let w: CGFloat = 284
+        c.saveGState()
+        defer { c.restoreGState() }
+        c.concatenate(CGAffineTransform(a: 0.98, b: 0.035, c: 0, d: 1, tx: 1160, ty: 92))
+        var y: CGFloat = 0
+        func block(_ h: CGFloat, _ name: String, _ value: String, _ hot: Bool = false, _ body: (CGFloat) -> Void) {
+            let r = CGRect(x: 0, y: y, width: w, height: h)
+            box(r, Look.rgb(0x1A0902).withAlphaComponent(0.82).cgColor)
+            c.setStrokeColor(O(0.45)); c.setLineWidth(1); c.stroke(r)
+            box(CGRect(x: 0, y: y, width: 3, height: h), hot ? Look.hot.cgColor : O(0.95))
+            text(name, 14, y + 20, 13, Y(1))
+            text(value, w - 12, y + 24, 20, hot ? Look.ink.cgColor : Look.hot.cgColor, .right)
+            body(y)
+            y += h + 8
+        }
+        func graph(_ key: (Vitals) -> Double, _ r: CGRect, top: Double = 1, down: Bool = false, _ color: CGColor) {
+            let step = r.width / CGFloat(Apps.vitalsLength - 1), base = down ? r.minY : r.maxY
+            let p = vitals.enumerated().map { CGPoint(x: r.maxX - CGFloat(vitals.count - 1 - $0.offset) * step, y: base + (down ? 1 : -1) * CGFloat(min(max(key($0.element) / top, 0), 1)) * r.height * grow) }
+            line([CGPoint(x: r.minX, y: base), CGPoint(x: r.maxX, y: base)], 1, O(0.35))
+            guard p.count > 1 else { return }
+            c.beginPath(); c.addLines(between: [CGPoint(x: p[0].x, y: base)] + p + [CGPoint(x: r.maxX, y: base)]); c.closePath()
+            c.setFillColor(color.copy(alpha: 0.22)!); c.fillPath()
+            line(p, 1.4, color)
+            box(CGRect(x: p[p.count - 1].x - 2, y: p[p.count - 1].y - 2, width: 4, height: 4), Look.ink.cgColor)
+        }
+
+        block(138, "CPU", "\(percent(v.cpu))%", v.cpu > 0.9) { y in
+            graph(\.cpu, CGRect(x: 14, y: y + 36, width: w - 28, height: 48), Y(1))
+            let n = CGFloat(max(1, v.cores.count)), step = (w - 28) / n
+            for (i, k) in v.cores.enumerated() {
+                let r = CGRect(x: 14 + CGFloat(i) * step, y: y + 96, width: step - 4, height: 30)
+                box(r, O(0.16))
+                let h = max(1.5, r.height * CGFloat(k) * grow)
+                box(CGRect(x: r.minX, y: r.maxY - h, width: r.width, height: h), k > 0.85 ? Look.hot.cgColor : O(0.95))
+            }
+        }
+        let used = v.app + v.wired + v.packed
+        block(92, "메모리", "\(Vitals.gigs(used)) / \(Vitals.gigs(v.memory)) GB", load.pressure >= 2) { y in
+            var x: CGFloat = 14
+            box(CGRect(x: 14, y: y + 38, width: w - 28, height: 14), O(0.16))
+            for (bytes, color) in [(v.app, O(0.95)), (v.wired, R(0.9)), (v.packed, Y(1))] {
+                let k = (w - 28) * CGFloat(min(bytes / max(v.memory, 1), 1)) * grow
+                box(CGRect(x: x, y: y + 38, width: max(0, k - 1.5), height: 14), color)
+                x += k
+            }
+            x = 14
+            for (name, bytes, color) in [("앱", v.app, O(0.95)), ("고정", v.wired, R(1)), ("압축", v.packed, Y(1)), ("스왑", v.swap, O(0.35))] {
+                box(CGRect(x: x, y: y + 68, width: 7, height: 7), color)
+                x += 11 + text("\(name) \(Vitals.gigs(bytes))", x + 11, y + 76, 11.5, Look.pale.cgColor) + 11
+            }
+        }
+        if let gpu = v.gpu {
+            block(74, "GPU", "\(percent(gpu))%", gpu > 0.9) { y in graph({ $0.gpu ?? 0 }, CGRect(x: 14, y: y + 34, width: w - 28, height: 30), Y(1)) }
+        }
+        block(88, "네트워크", "") { y in
+            text("받기 \(Vitals.size(v.netIn))/s", w - 12, y + 20, 13, Look.hot.cgColor, .right)
+            text("보내기 \(Vitals.size(v.netOut))/s", w - 12, y + 80, 12, Look.pale.cgColor, .right)
+            // 100 KB/s 아래의 잔물결은 크게 부풀리지 않는다.
+            let top = max(100_000, vitals.map { max($0.netIn, $0.netOut) }.max() ?? 0)
+            graph(\.netIn, CGRect(x: 14, y: y + 28, width: w - 28, height: 20), top: top, Y(1))
+            graph(\.netOut, CGRect(x: 14, y: y + 49, width: w - 28, height: 14), top: top, down: true, O(1))
+        }
+        block(76, "디스크", "\(Vitals.size(v.diskFree)) 남음", v.diskSize > 0 && v.diskFree / v.diskSize < 0.08) { y in
+            box(CGRect(x: 14, y: y + 36, width: w - 28, height: 8), O(0.16))
+            box(CGRect(x: 14, y: y + 36, width: (w - 28) * CGFloat(1 - v.diskFree / max(v.diskSize, 1)) * grow, height: 8), O(0.95))
+            text("읽기 \(Vitals.size(v.diskRead))/s", 14, y + 63, 11.5, Look.pale.cgColor)
+            text("쓰기 \(Vitals.size(v.diskWrite))/s", w - 12, y + 63, 11.5, Look.pale.cgColor, .right)
+        }
+        box(CGRect(x: 0, y: y, width: w, height: 26), O(0.92))
+        let dark = Look.rgb(0x2A0C00).cgColor, heat = ["보통", "조금 높음", "높음", "위험"][min(max(v.thermal, 0), 3)]
+        text((v.battery.map { "배터리 \($0)%\(v.charging ? " 전원" : "")" } ?? "전원 연결"), 10, y + 18, 12, dark, bold: true)
+        text("발열 \(heat)", w / 2 + 16, y + 18, 12, dark, .center, bold: true)
+        text("켠 지 \(Vitals.since(v.uptime))", w - 10, y + 18, 12, dark, .right, bold: true)
     }
 
     // MARK: 휨
