@@ -10,7 +10,13 @@ what the Mac is busy with. [한국어](README.ko.md)
 Unzip and open it. It shows what to set up: it can move itself to Applications, take other keys, and start at login. The words in the app
 are Korean only, for now.
 
-Or `brew install --cask midagedev/tap/tuk`.
+Or with Homebrew, which by now asks for trust in a tap that isn't its own:
+
+```sh
+brew tap midagedev/tap
+brew trust --cask midagedev/tap/tuk   # not known to an older Homebrew: leave it out
+brew install --cask midagedev/tap/tuk
+```
 
 ## Keys
 

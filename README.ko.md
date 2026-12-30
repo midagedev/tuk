@@ -9,7 +9,13 @@
 
 압축을 풀고 엽니다. 처음 켜면 할 일을 안내합니다. 응용 프로그램 폴더로 옮기기, 단축키 바꾸기, 로그인할 때 시작하기를 그 자리에서 합니다.
 
-또는 `brew install --cask midagedev/tap/tuk`.
+또는 Homebrew 로 받습니다. 최신 Homebrew 는 개인 tap 을 먼저 신뢰한다고 알려 주어야 합니다.
+
+```sh
+brew tap midagedev/tap
+brew trust --cask midagedev/tap/tuk   # 이 명령이 없는 예전 Homebrew 면 건너뜁니다
+brew install --cask midagedev/tap/tuk
+```
 
 ## 단축키
 
