@@ -33,6 +33,7 @@ final class Panel: NSPanel {
     private let back = Stage()          // 투명한 바탕. 그림자와 알림 띠가 창 밖으로 나온다
     private let card = Frame()
     private let notice = Notice()
+    private let film = Film(), halo = Halo()
     private let position = NSTextField(labelWithString: "")   // 고른 줄 / 전체
     private let shell = Shell()
     private let shellTitle = NSTextField(labelWithString: "")
@@ -132,6 +133,8 @@ final class Panel: NSPanel {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(placeHalo), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
 
         previewText.isSelectable = false
         previewText.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -160,7 +163,11 @@ final class Panel: NSPanel {
             self.show(.apps)
         }
         [card, notice].forEach(back.addSubview)
-        [shell.box, shellTitle, field, position, tabs, scroll, empty, previewCard, previewScroll, previewImage, footer].forEach(card.addSubview)
+        [shell.box, shellTitle, field, position, halo, tabs, scroll, empty, previewCard, previewScroll, previewImage, footer, film].forEach(card.addSubview)
+        film.source = { [weak self] in
+            guard let self, self.panel.isVisible, self.mode != .terminal else { return nil }   // 터미널은 출력이 멈춰 보일 수 있다
+            return self.card
+        }
     }
 
     // MARK: 열고 닫기
@@ -177,7 +184,7 @@ final class Panel: NSPanel {
         field.stringValue = query
         setMode(m)
         if onScreen { panel.makeKeyAndOrderFront(nil) }
-        if opening && onScreen { card.boot() }
+        if opening && onScreen { card.boot(); film.roll(); notice.roll(true); halo.roll(true) }
         if m == .terminal {
             shell.start()
             panel.makeFirstResponder(shell.view)
@@ -189,10 +196,20 @@ final class Panel: NSPanel {
 
     func hide() {
         panel.orderOut(nil)
+        film.stop()
+        notice.roll(false)
+        halo.roll(false)
         clipRows = []
         placeRows = []
         previewText.stringValue = ""
         previewImage.image = nil
+    }
+
+    /// 글리치용 화면을 뜨는 데 걸리는 시간(ms). (TUK_SHOT)
+    func captureTime() -> Double {
+        let start = Date()
+        for _ in 0..<5 { _ = film.capture(card) }
+        return Date().timeIntervalSince(start) * 200
     }
 
     /// 화면 녹화 권한 없이 모양을 확인하려고 창을 PNG 로 저장한다. (TUK_SHOT)
@@ -252,6 +269,7 @@ final class Panel: NSPanel {
         let frame = NSRect(x: area.midX - w / 2 - margin, y: top - h - margin, width: w + margin * 2, height: h + margin + headroom)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         card.frame = NSRect(x: margin, y: margin, width: w, height: h)
+        film.frame = card.bounds
         notice.frame = NSRect(x: margin + Frame.rail, y: card.frame.maxY + 8, width: w - Frame.rail, height: 30)
 
         let left = Frame.rail, head = h - headerHeight
@@ -376,7 +394,17 @@ final class Panel: NSPanel {
         }
     }
 
+    @objc private func placeHalo() {
+        let row = table.selectedRow
+        guard row >= 0, count > 0, mode != .terminal else { halo.isHidden = true; return }
+        var r = table.rect(ofRow: row)
+        r = NSRect(x: 6, y: r.maxY - Cell.height + 2, width: r.width - 20, height: Cell.height - 4)   // 구역 이름은 빼고
+        halo.isHidden = !scroll.contentView.bounds.intersects(r)
+        halo.place(card.convert(r, from: table))
+    }
+
     private func showPreview() {
+        placeHalo()
         position.stringValue = count > 0 ? String(format: "%02d / %02d", table.selectedRow + 1, count) : "00"
         let clips = mode == .clips
         let clip = clips && clipRows.indices.contains(table.selectedRow) ? clipRows[table.selectedRow] : nil

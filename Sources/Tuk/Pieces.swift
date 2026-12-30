@@ -136,6 +136,11 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
     init() {
         super.init(frame: .zero)
+        thumb.layer?.masksToBounds = false
+        thumb.layer?.shadowColor = Look.yellow.cgColor
+        thumb.layer?.shadowOpacity = 0.55
+        thumb.layer?.shadowRadius = 9
+        thumb.layer?.shadowOffset = .zero
         addSubview(thumb)
         for (i, item) in Self.items.enumerated() {
             let b = NSButton(title: "", target: self, action: #selector(pick(_:)))
@@ -150,7 +155,7 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
                 let on = self.mode == item.0
                 let k = Look.text(item.1, Look.kanji(23), on ? Look.black : Look.ink.withAlphaComponent(0.8), kern: 1)
                 let t = Look.text(item.2, Look.font(11.5, on ? .bold : .medium), on ? Look.black : Look.soft)
-                k.draw(at: NSPoint(x: 12, y: 25))
+                if on { k.draw(at: NSPoint(x: 12, y: 25)) } else { Look.glow(k, at: NSPoint(x: 12, y: 25), Look.cyan.withAlphaComponent(0.4), blur: 5, split: 0.9) }
                 t.draw(at: NSPoint(x: 13, y: 9))
             }
             buttons.append(b)
@@ -193,7 +198,7 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
             let level = i == 0 ? (v > 0.9 ? 4 : 1) : load.pressure
             let color = level >= 4 ? Look.red : level >= 2 ? Look.yellow : Look.cyan
             Look.text(name, Look.mono(9.5, .semibold), Look.soft).draw(at: NSPoint(x: x, y: 0))
-            Look.text("\(Int((v * 100).rounded()))", Look.mono(13, .bold), color).draw(at: NSPoint(x: x, y: 13))
+            Look.text("\(Int((v * 100).rounded()))", Look.mono(13, .bold), color).glow(at: NSPoint(x: x, y: 13), color)
             for n in 0..<20 {
                 (Double(n) < (v * 20).rounded() ? color : Look.edge).setFill()
                 NSRect(x: x, y: 36 + CGFloat(n) * 5.6, width: n % 5 == 0 ? 28 : 22, height: 3).fill()
@@ -241,11 +246,46 @@ final class Notice: NSView {
         guard (head, text) != (self.head, self.text) else { return }
         (self.head, self.text, self.color) = (head, text, color)
         isHidden = text.isEmpty
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stripes.fillColor = color.cgColor
+        let w = ceil(Look.text(head, Look.kanji(14), Look.black, kern: 2).size().width) + 20
+        slot.frame = CGRect(x: w + 5, y: 1, width: 62, height: 28)
+        CATransaction.commit()
+        flow()
         needsDisplay = true
     }
-    init() { super.init(frame: .zero); isHidden = true }
+    private let slot = CALayer(), stripes = CAShapeLayer()
+    init() {
+        super.init(frame: .zero)
+        isHidden = true
+        wantsLayer = true
+        slot.masksToBounds = true
+        slot.addSublayer(stripes)
+        layer?.addSublayer(slot)
+        let p = CGMutablePath()
+        for i in -2..<8 {
+            let x = CGFloat(i) * 11
+            p.addLines(between: [CGPoint(x: x, y: 0), CGPoint(x: x + 6, y: 0), CGPoint(x: x + 16, y: 30), CGPoint(x: x + 10, y: 30)])
+            p.closeSubpath()
+        }
+        stripes.path = p
+    }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// 빗금이 한 칸씩 흐른다.
+    private func flow() {
+        stripes.removeAllAnimations()
+        guard !isHidden, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let a = CABasicAnimation(keyPath: "transform.translation.x")
+        a.fromValue = 0
+        a.toValue = 11
+        a.duration = head == "警告" ? 0.6 : 1.4
+        a.repeatCount = .infinity
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 12, maximum: 30, preferred: 30)
+        stripes.add(a, forKey: "flow")
+    }
+    func roll(_ on: Bool) { if on { flow() } else { stripes.removeAllAnimations() } }
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5), p = Look.slab(r, bottom: 10)
         Look.paper.setFill()
@@ -255,13 +295,6 @@ final class Notice: NSView {
         color.setFill()
         let label = Look.text(head, Look.kanji(14), Look.black, kern: 2), w = ceil(label.size().width) + 20
         NSRect(x: 0, y: 0, width: w, height: bounds.height).fill()
-        // 빗금
-        for i in 0..<5 {
-            let x = w + 6 + CGFloat(i) * 11, s = NSBezierPath()
-            s.move(to: NSPoint(x: x, y: 0)); s.line(to: NSPoint(x: x + 6, y: 0))
-            s.line(to: NSPoint(x: x + 16, y: bounds.height)); s.line(to: NSPoint(x: x + 10, y: bounds.height)); s.close()
-            s.fill()
-        }
         NSGraphicsContext.restoreGraphicsState()
         color.setStroke()
         p.stroke()
@@ -281,6 +314,32 @@ final class RowView: NSTableRowView {
     override var isEmphasized: Bool { get { false } set {} }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { isSelected ? .emphasized : .normal }
     private var body: NSRect { NSRect(x: 4, y: bounds.height - Cell.height, width: bounds.width - 8, height: Cell.height) }
+    private var beam: CAGradientLayer?
+    override var isSelected: Bool { didSet { if isSelected != oldValue { shine() } } }
+    override func layout() { super.layout(); beam?.frame = NSRect(x: -120, y: body.minY + 1, width: 90, height: body.height - 2) }
+    /// 고른 줄 위로 이따금 빛이 지나간다.
+    private func shine() {
+        beam?.removeFromSuperlayer()
+        beam = nil
+        guard isSelected, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        wantsLayer = true
+        clipsToBounds = true
+        let l = CAGradientLayer()
+        l.colors = [0, 0.55, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
+        l.startPoint = CGPoint(x: 0, y: 0.35)
+        l.endPoint = CGPoint(x: 1, y: 0.65)
+        l.frame = NSRect(x: -120, y: body.minY + 1, width: 90, height: body.height - 2)
+        let a = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        a.values = [0, 0, 1000]
+        a.keyTimes = [0, 0.7, 1]
+        a.duration = 3.6
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 60)
+        l.add(a, forKey: "beam")
+        layer?.addSublayer(l)
+        beam = l
+    }
     override func drawBackground(in dirtyRect: NSRect) {
         Look.edge.withAlphaComponent(0.55).setFill()
         NSRect(x: body.minX, y: body.maxY - 1, width: body.width, height: 1).fill()
@@ -424,4 +483,8 @@ final class Cell: NSTableCellView {
         title.frame = NSRect(x: 58, y: two ? 21 : (h - 19) / 2, width: room, height: 19)
         subtitle.frame = NSRect(x: 58, y: 5, width: room, height: 15)
     }
+}
+
+private extension NSAttributedString {
+    func glow(at p: NSPoint, _ color: NSColor) { Look.glow(self, at: p, color) }
 }

@@ -48,6 +48,7 @@ import ServiceManagement
                 print(String(format: "앱 찾기 %.2f ms", Date().timeIntervalSince(start) * 50))
                 if env["TUK_MODE"] == "terminal" { print("화면:", self.controller.terminalText.debugDescription) }
                 do { try self.controller.snapshot(to: shot) } catch { print(error) }
+                print(String(format: "글리치 화면 뜨기 %.1f ms", self.controller.captureTime()))
                 print("한글 조합 유지:", self.controller.composes(["ㄸ", "떠", "떻"]))
                 NSApp.terminate(nil)
             } }

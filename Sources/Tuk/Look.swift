@@ -30,6 +30,23 @@ enum Look {
         NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern])
     }
 
+    /// 빛이 번진 글자. split 이 있으면 빨강과 시안이 그만큼 어긋난다.
+    static func glow(_ t: NSAttributedString, at p: NSPoint, _ color: NSColor, blur: CGFloat = 7, split: CGFloat = 0) {
+        let whole = NSRange(location: 0, length: t.length)
+        if split > 0 {
+            for (c, x) in [(red, -split), (cyan, split)] {
+                let g = NSMutableAttributedString(attributedString: t)
+                g.addAttribute(.foregroundColor, value: c.withAlphaComponent(0.8), range: whole)
+                g.draw(at: NSPoint(x: p.x + x, y: p.y))
+            }
+        }
+        let s = NSShadow(), g = NSMutableAttributedString(attributedString: t)
+        s.shadowColor = color.withAlphaComponent(0.75)
+        s.shadowBlurRadius = blur
+        g.addAttribute(.shadow, value: s, range: whole)
+        g.draw(at: p)
+    }
+
     /// 메뉴 막대용: 모서리를 자른 판에서 T 를 파낸다.
     static func statusIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
