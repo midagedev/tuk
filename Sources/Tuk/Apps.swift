@@ -39,13 +39,17 @@ final class Apps {
     }
 
     /// 최근 다섯 번 내내 코어 하나 반 넘게 쓰는 앱 가운데 가장 바쁜 것.
-    func busiest() -> String? {
-        usage.compactMap { pid, u -> (String, Double)? in
+    func busiest() -> (name: String, cpu: Double)? {
+        usage.compactMap { pid, u -> (name: String, cpu: Double)? in
             let recent = u.cpu.suffix(5)
             guard recent.count == 5, let low = recent.min(), low > 150,
                   let name = NSRunningApplication(processIdentifier: pid)?.localizedName else { return nil }
-            return (name, low)
-        }.max { $0.1 < $1.1 }?.0
+            return (name, recent.last ?? low)
+        }.max { $0.cpu < $1.cpu }
+    }
+
+    var load: Load {
+        Load(cpu: usage.values.reduce(0) { $0 + ($1.cpu.last ?? 0) } / 100 / Double(ProcessInfo.processInfo.activeProcessorCount))
     }
 
     /// 이름에 한글이 없는 앱의 한글 별칭.

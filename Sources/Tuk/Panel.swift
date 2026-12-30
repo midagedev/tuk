@@ -30,14 +30,14 @@ final class Panel: NSPanel {
     private var clipRows: [Clip] = []
 
     private let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    private let back = Stage()          // 투명한 바탕. 다람쥐와 그림자가 카드 밖으로 나온다
-    private let card = Card(fill: Look.paper, edge: Look.edge, radius: 22)
-    private let squirrel = Squirrel()
-    private let bubble = Bubble()
+    private let back = Stage()          // 투명한 바탕. 그림자와 알림 띠가 창 밖으로 나온다
+    private let card = Frame()
+    private let notice = Notice()
+    private let position = NSTextField(labelWithString: "")   // 고른 줄 / 전체
     private let shell = Shell()
     private let shellTitle = NSTextField(labelWithString: "")
     private let field = NSTextField()
-    private let tabs = Tabs()
+    private let tabs = Rail()
     private let table = NSTableView()
     private let scroll = NSScrollView()
     private let footer = Hints()
@@ -45,16 +45,16 @@ final class Panel: NSPanel {
     private let previewBox = FlippedView()
     private let previewScroll = NSScrollView()
     private let previewImage = NSImageView()
-    private let previewCard = Card(fill: Look.well, edge: nil, radius: 14)
+    private let previewCard = Card(fill: Look.well, edge: Look.edge, cut: 16)
     private let empty = NSTextField(labelWithString: "")
     private var sections: [String?] = []    // 그 줄 위에 붙는 구역 이름
-    private var reaction: (Squirrel.Mood, String, Date)?
+    private var reaction: (String, Date)?
     private let icons = NSCache<NSString, NSImage>()
 
-    /// 탭을 바꿔도 창과 다람쥐가 움직이지 않도록 크기는 하나다.
-    private let cardSize = NSSize(width: 800, height: 576)
-    private let headerHeight: CGFloat = 66, footerHeight: CGFloat = 40
-    private let margin: CGFloat = 40, headroom: CGFloat = 122
+    /// 탭을 바꿔도 창이 움직이지 않도록 크기는 하나다.
+    private let cardSize = NSSize(width: 880, height: 564)
+    private let headerHeight: CGFloat = 66, footerHeight: CGFloat = 42
+    private let margin: CGFloat = 44, headroom: CGFloat = 52
 
     init(apps: Apps, places: Places, clipboard: Clipboard) {
         self.apps = apps
@@ -66,7 +66,7 @@ final class Panel: NSPanel {
         apps.onQuit = { [weak self] id in
             guard let self, self.mode == .apps, self.panel.isVisible, let app = self.appRows.first(where: { $0.id == id }) else { return }
             self.reload(keepSelection: true)
-            self.react(.glad, "\(app.name), 잘 가요!")
+            self.react("\(app.name) 종료됨")
         }
         // 목록을 새로 그리지 않고 보이는 줄의 숫자만 바꾼다. 고른 자리와 입력은 그대로다.
         apps.onUsage = { [weak self] in
@@ -76,11 +76,12 @@ final class Panel: NSPanel {
                       let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? Cell else { return }
                 cell.usage = self.usage(self.appRows[row])
             }
-            self.updateSquirrel()
+            self.tabs.load = self.apps.load
+            self.updateNotice()
         }
         places.onChange = { [weak self] in
             guard let self else { return }
-            self.updateSquirrel()
+            self.updateNotice()
             guard self.mode == .places || (self.mode == .apps && !self.query.isEmpty) else { return }
             self.reloadIfVisible()
         }
@@ -93,7 +94,8 @@ final class Panel: NSPanel {
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false   // 다람쥐가 움직이므로 그림자는 카드에만 그린다
+        panel.hasShadow = false   // 그림자는 잘린 모양에 맞춰 직접 그린다
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
@@ -103,14 +105,13 @@ final class Panel: NSPanel {
 
         back.wantsLayer = true
         back.onClick = { [weak self] in self?.hide() }
-        card.shadowed = true
         tabs.onPick = { [weak self] in self?.show($0) }
         panel.contentView = back
 
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = Look.font(21)
+        field.font = Look.font(23, .medium)
         field.textColor = Look.ink
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
@@ -145,8 +146,11 @@ final class Panel: NSPanel {
         empty.font = Look.font(15, .medium)
         empty.textColor = Look.soft
         empty.alignment = .center
-        shell.box.layer?.cornerRadius = 14
-        shell.box.layer?.cornerCurve = .continuous
+        shell.box.layer?.borderWidth = 1
+        shell.box.layer?.borderColor = Look.edge.cgColor
+        position.font = Look.mono(12, .semibold)
+        position.textColor = Look.cyan
+        position.alignment = .right
         shellTitle.font = Look.font(15, .medium)
         shellTitle.textColor = Look.ink
         shellTitle.lineBreakMode = .byTruncatingMiddle
@@ -155,8 +159,8 @@ final class Panel: NSPanel {
             guard let self, self.mode == .terminal, self.panel.isVisible else { return }
             self.show(.apps)
         }
-        [card, squirrel, bubble].forEach(back.addSubview)
-        [shell.box, shellTitle, field, tabs, scroll, empty, previewCard, previewScroll, previewImage, footer].forEach(card.addSubview)
+        [card, notice].forEach(back.addSubview)
+        [shell.box, shellTitle, field, position, tabs, scroll, empty, previewCard, previewScroll, previewImage, footer].forEach(card.addSubview)
     }
 
     // MARK: 열고 닫기
@@ -173,7 +177,7 @@ final class Panel: NSPanel {
         field.stringValue = query
         setMode(m)
         if onScreen { panel.makeKeyAndOrderFront(nil) }
-        if opening && onScreen { squirrel.wake() }
+        if opening && onScreen { card.boot() }
         if m == .terminal {
             shell.start()
             panel.makeFirstResponder(shell.view)
@@ -185,7 +189,6 @@ final class Panel: NSPanel {
 
     func hide() {
         panel.orderOut(nil)
-        squirrel.rest()
         clipRows = []
         placeRows = []
         previewText.stringValue = ""
@@ -226,14 +229,15 @@ final class Panel: NSPanel {
     private func setMode(_ m: Mode) {
         mode = m
         field.placeholderAttributedString = NSAttributedString(
-            string: [.apps: "무엇을 열까요?", .places: "어느 세션, 어느 탭으로 갈까요?", .clips: "무엇을 복사해 뒀더라?"][m] ?? "",
-            attributes: [.font: Look.font(21), .foregroundColor: Look.soft.withAlphaComponent(0.75)])
+            string: [.apps: "앱·세션·탭 검색", .places: "세션·탭 검색", .clips: "복사 기록 검색"][m] ?? "",
+            attributes: [.font: Look.font(23, .medium), .foregroundColor: Look.soft.withAlphaComponent(0.8)])
         tabs.select(m, animated: panel.isVisible)
-        squirrel.prop = [.clips: .note, .terminal: .glasses][m] ?? .none
+        tabs.load = apps.load
         let terminal = m == .terminal
         shell.box.isHidden = !terminal
         shellTitle.isHidden = !terminal
         field.isHidden = terminal
+        position.isHidden = terminal
         scroll.isHidden = terminal
         updateShellTitle()
         layout()
@@ -248,52 +252,41 @@ final class Panel: NSPanel {
         let frame = NSRect(x: area.midX - w / 2 - margin, y: top - h - margin, width: w + margin * 2, height: h + margin + headroom)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         card.frame = NSRect(x: margin, y: margin, width: w, height: h)
-        squirrel.frame = NSRect(x: margin + w - 236, y: margin + h - (Squirrel.size.height - Squirrel.seat), width: Squirrel.size.width, height: Squirrel.size.height)
-        placeBubble()
+        notice.frame = NSRect(x: margin + Frame.rail, y: card.frame.maxY + 8, width: w - Frame.rail, height: 30)
 
-        let head = h - headerHeight, tabsWidth = Tabs.size.width
-        tabs.frame = NSRect(x: w - tabsWidth - 16, y: head + 13, width: tabsWidth, height: Tabs.size.height)
-        field.frame = NSRect(x: 22, y: head + 16, width: tabs.frame.minX - 40, height: 30)
-        shellTitle.frame = NSRect(x: 24, y: head + 21, width: tabs.frame.minX - 44, height: 20)
-        let body = NSRect(x: 0, y: footerHeight, width: w, height: h - headerHeight - footerHeight)
-        shell.box.frame = body.insetBy(dx: 14, dy: 0)
+        let left = Frame.rail, head = h - headerHeight
+        tabs.frame = NSRect(x: 0, y: 0, width: left, height: h)
+        field.frame = NSRect(x: left + 20, y: head + 16, width: w - left - 150, height: 32)
+        position.frame = NSRect(x: w - 124, y: head + 23, width: 100, height: 16)
+        shellTitle.frame = NSRect(x: left + 22, y: head + 21, width: w - left - 50, height: 20)
+        let body = NSRect(x: left + 1, y: footerHeight, width: w - left - 1, height: h - headerHeight - footerHeight)
+        shell.box.frame = NSRect(x: body.minX + 14, y: body.minY, width: body.width - 28, height: body.height)
         let clips = mode == .clips
-        scroll.frame = NSRect(x: 8, y: body.minY, width: clips ? 430 : w - 16, height: body.height)
+        scroll.frame = NSRect(x: body.minX + 8, y: body.minY, width: clips ? 420 : body.width - 16, height: body.height)
         table.tableColumns[0].width = scroll.frame.width
         empty.frame = NSRect(x: scroll.frame.minX, y: body.midY - 10, width: scroll.frame.width, height: 22)
         previewCard.isHidden = !clips
-        previewCard.frame = NSRect(x: 446, y: body.minY + 4, width: w - 462, height: body.height - 8)
+        previewCard.frame = NSRect(x: scroll.frame.maxX + 8, y: body.minY + 6, width: max(40, w - scroll.frame.maxX - 24), height: body.height - 10)
         previewScroll.frame = previewCard.frame.insetBy(dx: 4, dy: 6)
         previewImage.frame = previewCard.frame.insetBy(dx: 14, dy: 14)
-        footer.frame = NSRect(x: 22, y: 9, width: w - 44, height: 22)
+        footer.frame = NSRect(x: left + 20, y: 10, width: w - left - 60, height: 22)
     }
 
-    // MARK: 다람쥐
+    // MARK: 알림
 
-    /// 잠깐 하는 반응. 곧 평소의 이유로 돌아간다.
-    func react(_ mood: Squirrel.Mood, _ words: String) {
-        reaction = (mood, words, Date().addingTimeInterval(2.2))
-        updateSquirrel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { [weak self] in if self?.panel.isVisible == true { self?.updateSquirrel() } }
+    /// 방금 한 일을 잠깐 알린다.
+    func react(_ words: String) {
+        reaction = (words, Date().addingTimeInterval(2.2))
+        updateNotice()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { [weak self] in if self?.panel.isVisible == true { self?.updateNotice() } }
     }
 
-    /// 표정은 꾸밈이 아니라 지금 상태다: 못 찾음, 기다리는 세션, 바쁜 앱, 늦은 밤 순서로 본다.
-    private func updateSquirrel() {
-        let (mood, words): (Squirrel.Mood, String)
-        if let r = reaction, r.2 > Date() { (mood, words) = (r.0, r.1) }
-        else if mode != .terminal, count == 0, !query.isEmpty { (mood, words) = (.puzzled, "") }
-        else if let p = places.all.first(where: \.urgent) { (mood, words) = (.call, "똑똑! \(p.title): 답을 기다려요") }
-        else if let name = apps.busiest() { (mood, words) = (.busy, "헉헉… \(name) 때문에 바빠요") }
-        else if Calendar.current.component(.hour, from: Date()) < 5 { (mood, words) = (.sleepy, "") }
-        else { (mood, words) = (.calm, "") }
-        squirrel.mood = mood
-        bubble.text = words
-        placeBubble()
-    }
-
-    private func placeBubble() {
-        let size = bubble.fitting(cardSize.width - 260)
-        bubble.frame = NSRect(x: squirrel.frame.minX - size.width - 2, y: card.frame.maxY + 38, width: size.width, height: size.height)
+    /// 방금 한 일, 답을 기다리는 세션, 바쁜 앱 순서로 하나만 보인다.
+    private func updateNotice() {
+        if let r = reaction, r.1 > Date() { notice.show("通知", r.0, Look.cyan) }
+        else if let p = places.all.first(where: \.urgent) { notice.show("警告", "\(p.title): 세션이 답을 기다립니다", Look.red) }
+        else if let b = apps.busiest() { notice.show("負荷", "\(b.name): CPU \(Int(b.cpu))%", Look.yellow) }
+        else { notice.show("", "", Look.cyan) }
     }
 
     // MARK: 내용
@@ -336,9 +329,9 @@ final class Panel: NSPanel {
         }
         select(next)
         updateFooter()
-        updateSquirrel()
+        updateNotice()
         empty.isHidden = count > 0 || mode == .terminal
-        empty.stringValue = !query.isEmpty ? "그런 건 못 찾았어요" : mode == .clips ? "복사하면 여기에 모아 둘게요" : "아직 아무것도 없어요"
+        empty.stringValue = !query.isEmpty ? "일치하는 항목 없음" : mode == .clips ? "복사하면 여기에 쌓입니다" : "항목 없음"
     }
 
     private func section(_ row: Int) -> String? {
@@ -370,14 +363,12 @@ final class Panel: NSPanel {
         table.selectRowIndexes([r], byExtendingSelection: false)
         // 첫 줄에서는 구역 이름까지 보이게 맨 위로.
         if r == 0 { table.scroll(.zero) } else { table.scrollRowToVisible(r) }
-        let seen = table.rect(ofRow: r).midY - scroll.contentView.bounds.minY
-        squirrel.gaze = CGPoint(x: -0.9, y: 0.3 + 0.7 * min(max(seen / max(scroll.bounds.height, 1), 0), 1))
         showPreview()
     }
 
     private func updateFooter() {
         switch mode {
-        case .terminal: footer.show([("⌃⇥", "다른 탭"), ("⌘W", "창 닫기 (셸은 계속 돌아요)"), ("exit", "셸 끝내기")])
+        case .terminal: footer.show([("⌃⇥", "다른 탭"), ("⌘W", "창 닫기(셸은 유지)"), ("exit", "셸 끝내기")])
         case .apps: footer.show([("↩", "열기"), ("⌘1–9", "바로 전환"), ("⌘Q", "종료"), ("⇥", "세션·탭"), ("⌘T", "터미널")])
         case .places: footer.show([("↩", "바로 가기"), ("⌘1–9", "번호로 가기"), ("⇥", "클립보드")])
         case .clips where Clipboard.canPaste: footer.show([("↩", "붙여넣기"), ("⌥↩", "복사만"), ("⌘⌫", "삭제"), ("⇥", "터미널")])
@@ -386,6 +377,7 @@ final class Panel: NSPanel {
     }
 
     private func showPreview() {
+        position.stringValue = count > 0 ? String(format: "%02d / %02d", table.selectedRow + 1, count) : "00"
         let clips = mode == .clips
         let clip = clips && clipRows.indices.contains(table.selectedRow) ? clipRows[table.selectedRow] : nil
         let content = clip.flatMap { try? clipboard.store.content($0.id) }
@@ -415,10 +407,9 @@ final class Panel: NSPanel {
         cell.header.stringValue = sections.indices.contains(row) ? sections[row] ?? "" : ""
         cell.key.text = row < 9 ? "⌘\(row + 1)" : ""
         cell.usage = nil
-        cell.dot.isHidden = true
+        cell.dim = false
         cell.state = nil
         cell.icon.alphaValue = 1
-        cell.title.textColor = Look.ink
         cell.subtitle.stringValue = ""
         if let p = place(row) {
             cell.title.stringValue = p.title.replacingOccurrences(of: "\n", with: " ")
@@ -429,9 +420,8 @@ final class Panel: NSPanel {
             guard appRows.indices.contains(row) else { return nil }
             let app = appRows[row]
             cell.title.stringValue = app.name
-            cell.dot.isHidden = !app.running
-            cell.icon.alphaValue = app.running ? 1 : 0.75
-            if !app.running { cell.title.textColor = Look.soft }
+            cell.dim = !app.running
+            cell.icon.alphaValue = app.running ? 1 : 0.6
             cell.usage = usage(app)
             cell.icon.image = icon(app.url.path)
         } else {
@@ -443,6 +433,7 @@ final class Panel: NSPanel {
                 .filter { !$0.isEmpty }.joined(separator: " · ")
             cell.icon.image = from.map { icon($0.path) } ?? NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
         }
+        cell.restyle()
         cell.needsLayout = true
         return cell
     }
@@ -542,8 +533,8 @@ final class Panel: NSPanel {
 
     private func quitSelected() {
         guard let app = selectedApp else { return }
-        guard apps.quit(app) else { react(.puzzled, "\(app.name): 종료할 수 없어요"); return }
-        react(.glad, "\(app.name) 종료하는 중… 남아 있으면 ↩ 로 확인해요")
+        guard apps.quit(app) else { react("\(app.name): 종료할 수 없습니다"); return }
+        react("\(app.name) 종료 중… 남아 있으면 ↩ 로 확인하세요")
     }
 
     private func deleteSelected() {
@@ -552,7 +543,7 @@ final class Panel: NSPanel {
         do { try clipboard.store.delete(clipRows[row].id) } catch { NSLog("삭제 실패: %@", error.localizedDescription) }
         reload()
         select(row)
-        react(.chew, "냠냠, 지웠어요")
+        react("기록 하나를 지웠습니다")
     }
 
     @objc private func clicked() { if table.clickedRow >= 0 { run(table.clickedRow) } }

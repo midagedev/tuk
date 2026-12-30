@@ -117,4 +117,10 @@ final class CoreTests: XCTestCase {
         try s.delete(id)
         XCTAssertTrue(try s.list().isEmpty)
     }
+
+    func testLoadIsARatio() {
+        let l = Load(cpu: 0.5)
+        XCTAssertTrue((0.01...1).contains(l.memory), "\(l.memory)")
+        XCTAssertTrue([1, 2, 4].contains(l.pressure), "\(l.pressure)")
+    }
 }

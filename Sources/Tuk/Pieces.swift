@@ -7,29 +7,108 @@ final class Stage: NSView {
     override func mouseDown(with event: NSEvent) { onClick() }
 }
 
-/// 둥근 바탕 하나.
+/// 창의 바탕: 잘린 모서리, 옅은 격자, 테두리.
+@MainActor final class Frame: NSView {
+    static let top: CGFloat = 16, bottom: CGFloat = 28, rail: CGFloat = 96
+    private let ghosts = [Look.cyan, Look.red].map { c -> CAShapeLayer in
+        let l = CAShapeLayer()
+        l.fillColor = c.withAlphaComponent(0.16).cgColor
+        l.strokeColor = c.cgColor
+        l.lineWidth = 1.5
+        l.opacity = 0
+        return l
+    }
+    private let trace = CAShapeLayer(), sweep = CALayer()
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        trace.fillColor = nil
+        trace.strokeColor = Look.yellow.cgColor
+        trace.lineWidth = 2
+        sweep.backgroundColor = Look.cyan.withAlphaComponent(0.5).cgColor
+        for l in ghosts + [trace, sweep] { l.opacity = 0; l.zPosition = 10; layer?.addSublayer(l) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func mouseDown(with event: NSEvent) {}
+
+    private var shape: NSBezierPath { Look.slab(bounds.insetBy(dx: 0.5, dy: 0.5), top: Self.top, bottom: Self.bottom) }
+
+    override func layout() {
+        super.layout()
+        let path = shape.cgPath
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.6
+        layer?.shadowRadius = 20
+        layer?.shadowOffset = CGSize(width: 0, height: -10)
+        layer?.shadowPath = path
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in ghosts + [trace] { l.frame = bounds; l.path = path }
+        sweep.frame = NSRect(x: 0, y: bounds.height, width: bounds.width, height: 2)
+        CATransaction.commit()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let p = shape
+        Look.paper.setFill()
+        p.fill()
+        NSGraphicsContext.saveGraphicsState()
+        p.addClip()
+        Look.cyan.withAlphaComponent(0.07).setFill()
+        for x in stride(from: Self.rail + 12, to: bounds.width, by: 24) {
+            for y in stride(from: 12, to: bounds.height, by: 24) { NSRect(x: x, y: y, width: 1.5, height: 1.5).fill() }
+        }
+        Look.well.setFill()
+        NSRect(x: 0, y: 0, width: Self.rail, height: bounds.height).fill()
+        Look.edge.setFill()
+        NSRect(x: Self.rail, y: 0, width: 1, height: bounds.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        Look.edge.setStroke()
+        p.stroke()
+        // 귀퉁이 표시
+        let w = bounds.width, h = bounds.height, marks = NSBezierPath()
+        marks.move(to: NSPoint(x: w - 46, y: h - 1)); marks.line(to: NSPoint(x: w - 1, y: h - 1)); marks.line(to: NSPoint(x: w - 1, y: h - 26))
+        marks.move(to: NSPoint(x: w - 1, y: Self.bottom + 14)); marks.line(to: NSPoint(x: w - 1, y: Self.bottom)); marks.line(to: NSPoint(x: w - Self.bottom, y: 1)); marks.line(to: NSPoint(x: w - Self.bottom - 60, y: 1))
+        marks.lineWidth = 2
+        Look.yellow.setStroke()
+        marks.stroke()
+    }
+
+    /// 켜질 때 한 번: 색이 어긋났다 붙고, 테두리가 그려지고, 주사선이 지나간다. 글자는 처음부터 읽힌다.
+    func boot() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        func add(_ l: CALayer, _ key: String, _ values: [Any], _ seconds: Double, step: Bool = false) {
+            let a = CAKeyframeAnimation(keyPath: key)
+            a.values = values
+            a.duration = seconds
+            a.calculationMode = step ? .discrete : .linear
+            l.add(a, forKey: key)
+        }
+        for (l, s) in zip(ghosts, [-1.0, 1.0]) {
+            add(l, "transform.translation.x", [14 * s, -6 * s, 9 * s, 3 * s, 0], 0.2, step: true)
+            add(l, "opacity", [1, 0.5, 0.9, 0.4, 0], 0.2, step: true)
+        }
+        add(trace, "strokeEnd", [0, 1, 1], 0.34)
+        add(trace, "opacity", [1, 1, 0], 0.34)
+        add(sweep, "transform.translation.y", [0, -bounds.height], 0.3)
+        add(sweep, "opacity", [0.9, 0], 0.3)
+    }
+}
+
+/// 네모난 칸 하나.
 final class Card: NSView {
-    private let fill: NSColor, edge: NSColor?, radius: CGFloat
-    var shadowed = false
-    init(fill: NSColor, edge: NSColor?, radius: CGFloat) {
-        (self.fill, self.edge, self.radius) = (fill, edge, radius)
+    private let fill: NSColor, edge: NSColor?, cut: CGFloat
+    init(fill: NSColor, edge: NSColor?, cut: CGFloat) {
+        (self.fill, self.edge, self.cut) = (fill, edge, cut)
         super.init(frame: .zero)
         wantsLayer = true
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func mouseDown(with event: NSEvent) {}
-    override func layout() {
-        super.layout()
-        guard shadowed, let layer else { return }
-        layer.masksToBounds = false
-        layer.shadowColor = NSColor(srgbRed: 0.2, green: 0.1, blue: 0.04, alpha: 1).cgColor
-        layer.shadowOpacity = 0.32
-        layer.shadowRadius = 18
-        layer.shadowOffset = CGSize(width: 0, height: -10)
-        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
-    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
-        let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        let p = Look.slab(bounds.insetBy(dx: 0.5, dy: 0.5), bottom: cut)
         fill.setFill()
         p.fill()
         if let edge { edge.setStroke(); p.stroke() }
@@ -38,58 +117,87 @@ final class Card: NSView {
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
-/// 알약 모양 탭. 고른 표시가 옆으로 미끄러진다.
-@MainActor final class Tabs: NSView {
-    private static let items: [(Mode, String, String, CGFloat)] = [
-        (.apps, "square.grid.2x2.fill", "앱", 62), (.places, "bubble.left.and.bubble.right.fill", "세션·탭", 96),
-        (.clips, "doc.on.clipboard.fill", "클립보드", 98), (.terminal, "terminal.fill", "터미널", 86),
-    ]
-    static let size = NSSize(width: items.reduce(8) { $0 + $1.3 }, height: 38)
+/// 왼쪽의 세로 탭과 전체 사용량.
+@MainActor final class Rail: NSView {
+    private static let items: [(Mode, String, String)] = [(.apps, "起動", "앱"), (.places, "接続", "세션·탭"), (.clips, "記憶", "클립보드"), (.terminal, "端末", "터미널")]
     var onPick: (Mode) -> Void = { _ in }
-    private let track = Card(fill: Look.well, edge: nil, radius: 19), thumb = Card(fill: Look.accent, edge: nil, radius: 15)
-    private var buttons: [NSButton] = []
+    /// 이 컴퓨터 전체에 대한 비율(0…1).
+    var load = Load() { didSet { gauges.needsDisplay = true } }
+
+    private final class Face: NSView {
+        var paint: (NSRect) -> Void = { _ in }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) { paint(bounds) }
+    }
+    private let thumb = Card(fill: Look.yellow, edge: nil, cut: 12), gauges = Face()
+    private var buttons: [NSButton] = [], faces: [Face] = []
     private var mode = Mode.apps
+    private let step: CGFloat = 74
 
     init() {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
-        track.frame = bounds
-        [track, thumb].forEach(addSubview)
-        var x: CGFloat = 4
+        super.init(frame: .zero)
+        addSubview(thumb)
         for (i, item) in Self.items.enumerated() {
-            let b = NSButton(title: item.2, target: self, action: #selector(pick(_:)))
+            let b = NSButton(title: "", target: self, action: #selector(pick(_:)))
             b.tag = i
             b.isBordered = false
+            b.isTransparent = true
             b.refusesFirstResponder = true
-            b.image = NSImage(systemSymbolName: item.1, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-            b.imagePosition = .imageLeading
-            b.imageHugsTitle = true
-            b.frame = NSRect(x: x, y: 4, width: item.3, height: 30)
-            x += item.3
-            addSubview(b)
+            b.setAccessibilityLabel(item.2)
+            let f = Face()
+            f.wantsLayer = true
+            f.paint = { [unowned self] r in
+                let on = self.mode == item.0
+                let k = Look.text(item.1, Look.kanji(23), on ? Look.black : Look.ink.withAlphaComponent(0.8), kern: 1)
+                let t = Look.text(item.2, Look.font(11.5, on ? .bold : .medium), on ? Look.black : Look.soft)
+                k.draw(at: NSPoint(x: 12, y: 25))
+                t.draw(at: NSPoint(x: 13, y: 9))
+            }
             buttons.append(b)
+            faces.append(f)
+            addSubview(f)
+            addSubview(b)
         }
-        select(.apps, animated: false)
+        gauges.paint = { [unowned self] in self.paintGauges($0) }
+        addSubview(gauges)
     }
     required init?(coder: NSCoder) { fatalError() }
-
     @objc private func pick(_ b: NSButton) { onPick(Self.items[b.tag].0) }
+
+    private func slot(_ i: Int) -> NSRect { NSRect(x: 8, y: bounds.height - 24 - CGFloat(i + 1) * step + 8, width: bounds.width - 16, height: step - 8) }
+    override func layout() {
+        super.layout()
+        guard !bounds.isEmpty else { return }
+        thumb.frame = slot(Self.items.firstIndex { $0.0 == mode }!)
+        for i in buttons.indices { buttons[i].frame = slot(i); faces[i].frame = slot(i) }
+        gauges.frame = NSRect(x: 8, y: 14, width: bounds.width - 16, height: 152)
+    }
 
     func select(_ m: Mode, animated: Bool) {
         mode = m
-        for (b, item) in zip(buttons, Self.items) {
-            let on = item.0 == m, color = on ? Look.paper : Look.soft
-            b.attributedTitle = NSAttributedString(string: " " + item.2, attributes: [.font: Look.font(12.5, on ? .bold : .medium), .foregroundColor: color])
-            b.contentTintColor = color
-            b.setAccessibilityValue(on ? "선택됨" : "")
-            guard on else { continue }
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                NSAnimationContext.runAnimationGroup {
-                    $0.duration = 0.2
-                    $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 1.3, 0.5, 1)
-                    thumb.animator().frame = b.frame
-                }
-            } else { thumb.frame = b.frame }
+        faces.forEach { $0.needsDisplay = true }
+        for (b, item) in zip(buttons, Self.items) { b.setAccessibilityValue(item.0 == m ? "선택됨" : "") }
+        guard !bounds.isEmpty else { return }
+        let r = slot(Self.items.firstIndex { $0.0 == m }!)
+        guard animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { thumb.frame = r; return }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = 0.12
+            $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            thumb.animator().frame = r
+        }
+    }
+
+    private func paintGauges(_ r: NSRect) {
+        for (i, (name, value)) in [("CPU", load.cpu), ("MEM", load.memory)].enumerated() {
+            let x = CGFloat(i) * 42 + 4, v = min(max(value, 0), 1)
+            let level = i == 0 ? (v > 0.9 ? 4 : 1) : load.pressure
+            let color = level >= 4 ? Look.red : level >= 2 ? Look.yellow : Look.cyan
+            Look.text(name, Look.mono(9.5, .semibold), Look.soft).draw(at: NSPoint(x: x, y: 0))
+            Look.text("\(Int((v * 100).rounded()))", Look.mono(13, .bold), color).draw(at: NSPoint(x: x, y: 13))
+            for n in 0..<20 {
+                (Double(n) < (v * 20).rounded() ? color : Look.edge).setFill()
+                NSRect(x: x, y: 36 + CGFloat(n) * 5.6, width: n % 5 == 0 ? 28 : 22, height: 3).fill()
+            }
         }
     }
 }
@@ -97,20 +205,17 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
 /// 작은 글쇠.
 final class KeyCap: NSView {
     var text = "" { didSet { needsDisplay = true } }
-    static func width(_ s: String) -> CGFloat { max(20, ceil(attributed(s).size().width) + 12) }
-    private static func attributed(_ s: String) -> NSAttributedString {
-        NSAttributedString(string: s, attributes: [.font: Look.font(11, .semibold), .foregroundColor: Look.soft])
-    }
-    static func draw(_ s: String, in r: NSRect) {
-        let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        Look.well.setFill()
-        p.fill()
-        Look.edge.setStroke()
-        p.stroke()
-        let t = attributed(s), size = t.size()
+    var onYellow = false { didSet { if onYellow != oldValue { needsDisplay = true } } }
+    static func width(_ s: String) -> CGFloat { max(20, ceil(Look.text(s, NSFont.systemFont(ofSize: 11, weight: .semibold), Look.soft).size().width) + 10) }
+    static func draw(_ s: String, in r: NSRect, _ color: NSColor, _ edge: NSColor) {
+        edge.setStroke()
+        Look.slab(r.insetBy(dx: 0.5, dy: 0.5), bottom: 5).stroke()
+        let t = Look.text(s, NSFont.systemFont(ofSize: 11, weight: .semibold), color), size = t.size()
         t.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
     }
-    override func draw(_ dirtyRect: NSRect) { if !text.isEmpty { Self.draw(text, in: bounds) } }
+    override func draw(_ dirtyRect: NSRect) {
+        if !text.isEmpty { Self.draw(text, in: bounds, onYellow ? Look.black : Look.soft, onYellow ? Look.black : Look.edge) }
+    }
 }
 
 /// 아래쪽 안내: 글쇠와 하는 일.
@@ -121,104 +226,113 @@ final class Hints: NSView {
         var x: CGFloat = 0
         for (key, label) in items {
             let w = KeyCap.width(key)
-            KeyCap.draw(key, in: NSRect(x: x, y: (bounds.height - 20) / 2, width: w, height: 20))
-            let t = NSAttributedString(string: label, attributes: [.font: Look.font(11.5), .foregroundColor: Look.soft])
+            KeyCap.draw(key, in: NSRect(x: x, y: (bounds.height - 18) / 2, width: w, height: 18), Look.cyan, Look.edge)
+            let t = Look.text(label, Look.font(11.5), Look.soft)
             t.draw(at: NSPoint(x: x + w + 6, y: (bounds.height - t.size().height) / 2))
-            x += w + 6 + ceil(t.size().width) + 16
+            x += w + 6 + ceil(t.size().width) + 14
         }
     }
 }
 
-/// 다람쥐의 말풍선. 할 말이 없으면 보이지 않는다.
-final class Bubble: NSView {
-    private let label = NSTextField(labelWithString: "")
-    var text = "" { didSet { label.stringValue = text; isHidden = text.isEmpty; needsDisplay = true } }
-    init() {
-        super.init(frame: .zero)
-        label.font = Look.font(12.5, .medium)
-        label.textColor = Look.ink
-        label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
-        isHidden = true
+/// 창 위에 붙는 알림 띠. 알릴 것이 없으면 보이지 않는다.
+final class Notice: NSView {
+    private(set) var text = "", head = "", color = Look.cyan
+    func show(_ head: String, _ text: String, _ color: NSColor) {
+        guard (head, text) != (self.head, self.text) else { return }
+        (self.head, self.text, self.color) = (head, text, color)
+        isHidden = text.isEmpty
+        needsDisplay = true
     }
+    init() { super.init(frame: .zero); isHidden = true }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    func fitting(_ limit: CGFloat) -> NSSize { NSSize(width: min(limit, ceil(label.intrinsicContentSize.width) + 40), height: 32) }
-    override func layout() {
-        super.layout()
-        label.frame = NSRect(x: 13, y: 7, width: max(0, bounds.width - 32), height: 17)
-    }
     override func draw(_ dirtyRect: NSRect) {
-        let r = NSRect(x: 0.5, y: 0.5, width: bounds.width - 8, height: bounds.height - 1), y = r.midY
-        let p = NSBezierPath()
-        p.appendArc(withCenter: NSPoint(x: r.minX + 15, y: y), radius: 15, startAngle: 90, endAngle: 270)
-        p.appendArc(withCenter: NSPoint(x: r.maxX - 15, y: y), radius: 15, startAngle: 270, endAngle: 340)
-        p.line(to: NSPoint(x: bounds.width - 1, y: y - 1))
-        p.appendArc(withCenter: NSPoint(x: r.maxX - 15, y: y), radius: 15, startAngle: 20, endAngle: 90)
-        p.close()
-        p.lineJoinStyle = .round
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5), p = Look.slab(r, bottom: 10)
         Look.paper.setFill()
         p.fill()
-        Look.edge.setStroke()
+        NSGraphicsContext.saveGraphicsState()
+        p.addClip()
+        color.setFill()
+        let label = Look.text(head, Look.kanji(14), Look.black, kern: 2), w = ceil(label.size().width) + 20
+        NSRect(x: 0, y: 0, width: w, height: bounds.height).fill()
+        // 빗금
+        for i in 0..<5 {
+            let x = w + 6 + CGFloat(i) * 11, s = NSBezierPath()
+            s.move(to: NSPoint(x: x, y: 0)); s.line(to: NSPoint(x: x + 6, y: 0))
+            s.line(to: NSPoint(x: x + 16, y: bounds.height)); s.line(to: NSPoint(x: x + 10, y: bounds.height)); s.close()
+            s.fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        color.setStroke()
         p.stroke()
+        label.draw(at: NSPoint(x: 11, y: (bounds.height - label.size().height) / 2))
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let t = NSMutableAttributedString(attributedString: Look.text(text, Look.font(13.5, .semibold), color))
+        t.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: t.length))
+        t.draw(in: NSRect(x: w + 76, y: (bounds.height - 18) / 2, width: bounds.width - w - 92, height: 18))
     }
 }
 
 // MARK: 목록
 
-/// 고른 줄: 안쪽으로 들어간 둥근 바탕. 구역 이름은 칠하지 않는다.
+/// 고른 줄은 노란 판. 줄 사이에는 가는 선. 구역 이름은 칠하지 않는다.
 final class RowView: NSTableRowView {
-    override var isEmphasized: Bool { get { false } set {} }   // 글자를 흰색으로 뒤집지 않는다
+    override var isEmphasized: Bool { get { false } set {} }
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { isSelected ? .emphasized : .normal }
+    private var body: NSRect { NSRect(x: 4, y: bounds.height - Cell.height, width: bounds.width - 8, height: Cell.height) }
+    override func drawBackground(in dirtyRect: NSRect) {
+        Look.edge.withAlphaComponent(0.55).setFill()
+        NSRect(x: body.minX, y: body.maxY - 1, width: body.width, height: 1).fill()
+    }
     override func drawSelection(in dirtyRect: NSRect) {
-        Look.chosen.setFill()
-        let r = NSRect(x: 4, y: bounds.height - Cell.height + 1, width: bounds.width - 8, height: Cell.height - 2)
-        NSBezierPath(roundedRect: r, xRadius: 13, yRadius: 13).fill()
+        Look.yellow.setFill()
+        Look.slab(body.insetBy(dx: 0, dy: 1), bottom: 13, flipped: true).fill()
     }
 }
 
-/// 축 없는 작은 추이선. 오른쪽 끝이 지금이고, 값은 옆의 숫자로 읽는다.
+/// 축 없는 작은 추이. 오른쪽 끝이 지금이고, 값은 옆의 숫자로 읽는다.
 final class Spark: NSView {
     var shape: [Double] = [] { didSet { needsDisplay = true } }
+    var onYellow = false { didSet { if onYellow != oldValue { needsDisplay = true } } }
     override func draw(_ dirtyRect: NSRect) {
         guard shape.count > 1 else { return }
-        let r = bounds.insetBy(dx: 3, dy: 3)
-        let step = r.width / CGFloat(Usage.length - 1)
-        let points = shape.enumerated().map { i, v in
-            NSPoint(x: r.maxX - CGFloat(shape.count - 1 - i) * step, y: r.minY + CGFloat(min(max(v, 0), 1)) * r.height)
+        let color = onYellow ? Look.black : Look.cyan, r = bounds.insetBy(dx: 2, dy: 3)
+        color.withAlphaComponent(onYellow ? 0.35 : 0.25).setFill()
+        NSRect(x: r.minX, y: r.minY - 1, width: r.width, height: 1).fill()
+        let step = r.width / CGFloat(Usage.length - 1), line = NSBezierPath()
+        var last = NSPoint.zero
+        for (i, v) in shape.enumerated() {
+            last = NSPoint(x: r.maxX - CGFloat(shape.count - 1 - i) * step, y: r.minY + 1 + CGFloat(min(max(v, 0), 1)) * (r.height - 1))
+            if i == 0 { line.move(to: last) } else { line.line(to: last) }
         }
-        let line = NSBezierPath()
-        line.move(to: points[0])
-        points.dropFirst().forEach(line.line)
-        let end = points[points.count - 1], area = line.copy() as! NSBezierPath
-        area.line(to: NSPoint(x: end.x, y: 0))
-        area.line(to: NSPoint(x: points[0].x, y: 0))
-        area.close()
-        NSGradient(starting: Look.accent.withAlphaComponent(0.04), ending: Look.accent.withAlphaComponent(0.26))?.draw(in: area, angle: 90)
-        line.lineWidth = 1.5
-        line.lineJoinStyle = .round
-        line.lineCapStyle = .round
-        Look.accent.withAlphaComponent(0.75).setStroke()
+        line.lineWidth = 1.25
+        color.setStroke()
         line.stroke()
-        Look.accent.setFill()
-        NSBezierPath(ovalIn: NSRect(x: end.x - 2.2, y: end.y - 2.2, width: 4.4, height: 4.4)).fill()
+        color.setFill()
+        NSRect(x: last.x - 1.5, y: last.y - 3, width: 3, height: 6).fill()
     }
 }
 
 /// 세션 상태: 색, 아이콘, 글자로 함께 알린다.
 private final class StateMark: NSView {
     var state = "" { didSet { needsDisplay = true } }
+    var onYellow = false { didSet { if onYellow != oldValue { needsDisplay = true } } }
     static func style(_ s: String) -> (NSColor, String) {
         switch s {
-        case "묻는 중": (Look.accent, "hand.raised.fill")
-        case "끝남": (Look.moss, "checkmark")
-        case "작업 중": (Look.sky, "hammer.fill")
-        default: (Look.soft, "moon.zzz.fill")
+        case "묻는 중": (Look.red, "exclamationmark")
+        case "끝남": (Look.cyan, "checkmark")
+        case "작업 중": (Look.yellow, "waveform.path.ecg")
+        default: (Look.soft, "pause.fill")
         }
     }
     override func draw(_ dirtyRect: NSRect) {
-        let (color, symbol) = Self.style(state)
-        color.withAlphaComponent(0.16).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
+        let (base, symbol) = Self.style(state), color = onYellow ? Look.black : base
+        color.withAlphaComponent(0.1).setFill()
+        color.withAlphaComponent(0.7).setStroke()
+        let p = Look.slab(bounds.insetBy(dx: 0.5, dy: 0.5), bottom: 8)
+        p.fill()
+        p.stroke()
         guard let i = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .bold).applying(.init(paletteColors: [color]))) else { return }
         i.draw(in: NSRect(x: bounds.midX - i.size.width / 2, y: bounds.midY - i.size.height / 2, width: i.size.width, height: i.size.height))
@@ -226,11 +340,11 @@ private final class StateMark: NSView {
 }
 
 final class Cell: NSTableCellView {
-    static let height: CGFloat = 46, headerHeight: CGFloat = 26
+    static let height: CGFloat = 44, headerHeight: CGFloat = 28
     let icon = NSImageView()
     let header = NSTextField(labelWithString: "")
     let title = NSTextField(labelWithString: ""), subtitle = NSTextField(labelWithString: "")
-    let dot = NSTextField(labelWithString: "●")   // 떠 있는 앱
+    var dim = false   // 떠 있지 않은 앱
     let key = KeyCap()
     private let mark = StateMark(), stateText = NSTextField(labelWithString: "")
     private let cpu = Spark(), memory = Spark()
@@ -242,7 +356,6 @@ final class Cell: NSTableCellView {
             icon.isHidden = state != nil
             mark.state = state ?? ""
             stateText.stringValue = state ?? ""
-            stateText.textColor = StateMark.style(state ?? "").0
         }
     }
     var usage: Usage? {
@@ -255,42 +368,47 @@ final class Cell: NSTableCellView {
             memoryText.stringValue = usage.memoryText
         }
     }
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { if backgroundStyle != oldValue { restyle() } } }
+    /// 노란 판 위에서는 모두 검게.
+    func restyle() {
+        let on = backgroundStyle == .emphasized
+        title.textColor = on ? Look.black : dim ? Look.soft : Look.ink
+        [subtitle, cpuText, memoryText].forEach { $0.textColor = on ? Look.black : Look.soft }
+        stateText.textColor = on ? Look.black : StateMark.style(state ?? "").0
+        icon.contentTintColor = on ? Look.black : Look.soft
+        [cpu, memory].forEach { $0.onYellow = on }
+        key.onYellow = on
+        mark.onYellow = on
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         for t in [cpuText, memoryText] {
-            t.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-            t.textColor = Look.soft
+            t.font = Look.mono(11)
             t.alignment = .right
         }
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.contentTintColor = Look.soft
         header.font = Look.font(11.5, .bold)
-        header.textColor = Look.soft
-        title.font = Look.font(14.5, .medium)
+        header.textColor = Look.cyan
+        title.font = Look.font(15.5, .semibold)
         subtitle.font = Look.font(11.5)
-        subtitle.textColor = Look.soft
         for t in [title, subtitle] {
             t.lineBreakMode = .byTruncatingTail
             t.cell?.usesSingleLineMode = true
         }
         stateText.font = Look.font(11.5, .semibold)
         stateText.alignment = .right
-        dot.font = .systemFont(ofSize: 6)
-        dot.alignment = .center
-        dot.textColor = Look.accent
-        [header, icon, mark, title, subtitle, stateText, dot, key, cpu, memory, cpuText, memoryText].forEach(addSubview)
+        [header, icon, mark, title, subtitle, stateText, key, cpu, memory, cpuText, memoryText].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
         let h = Self.height, w = bounds.width
-        header.frame = NSRect(x: 16, y: h + 3, width: w - 32, height: 16)
-        icon.frame = NSRect(x: 18, y: 8, width: 30, height: 30)
+        header.frame = NSRect(x: 16, y: h + 5, width: w - 32, height: 16)
+        icon.frame = NSRect(x: 18, y: 7, width: 30, height: 30)
         mark.frame = icon.frame
-        dot.frame = NSRect(x: 5, y: (h - 9) / 2, width: 12, height: 9)
         var x = w - 16
         let k: CGFloat = key.text.isEmpty ? 0 : KeyCap.width(key.text)
-        key.frame = NSRect(x: x - k, y: (h - 20) / 2, width: k, height: 20)
+        key.frame = NSRect(x: x - k, y: (h - 18) / 2, width: k, height: 18)
         x -= 44   // 글쇠가 없는 줄도 숫자와 상태의 자리는 같다
         if usage != nil {
             for (view, width, height) in [(memoryText, 54, 15), (memory, 58, 24), (cpuText, 42, 15), (cpu, 58, 24)] as [(NSView, CGFloat, CGFloat)] {
@@ -303,7 +421,7 @@ final class Cell: NSTableCellView {
             stateText.frame = NSRect(x: x, y: (h - 16) / 2, width: 56, height: 16)
         }
         let room = max(0, x - 60 - 12), two = !subtitle.stringValue.isEmpty
-        title.frame = NSRect(x: 58, y: two ? 22 : (h - 19) / 2, width: room, height: 19)
-        subtitle.frame = NSRect(x: 58, y: 6, width: room, height: 15)
+        title.frame = NSRect(x: 58, y: two ? 21 : (h - 19) / 2, width: room, height: 19)
+        subtitle.frame = NSRect(x: 58, y: 5, width: room, height: 15)
     }
 }
